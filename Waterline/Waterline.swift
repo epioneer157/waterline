@@ -32,12 +32,12 @@ extension View {
     @StateObject var store=Store()
     @Environment(\.scenePhase) var phase
     var body: some Scene {
-        WindowGroup { Home().environmentObject(store).tint(.teal)
+        WindowGroup { if CommandLine.arguments.contains("reference") {ReferenceHost(screen:CommandLine.arguments.last ?? "today").ignoresSafeArea(.container,edges:.bottom)} else {Home().environmentObject(store).tint(.teal)
             .task {await store.flush()}
             .onChange(of:phase){ _,p in if p == .active {Task {await store.flush()}} }
             .alert("Waterline",isPresented:Binding(get:{store.message != nil},set:{if !$0 {store.message=nil}})){Button("OK"){store.message=nil}} message:{Text(store.message ?? "")}
         }
-    }
+    }}
 }
 enum Panel: Identifiable {
     case refill, edit(Drink)
@@ -56,7 +56,7 @@ struct Home: View {
     let cal=Calendar.current
     func rows(_ day:Date)->[Drink]{store.data.drinks.filter{cal.isDate($0.date,inSameDayAs:day)}.sorted{$0.date>$1.date}}
     func total(_ day:Date)->Int{rows(day).reduce(0){$0+$1.ounces}}
-    @State private var tab=0
+    @State private var tab=["today","calendar","settings"].firstIndex(of:CommandLine.arguments.last ?? "") ?? 0
     @State private var setupAmount=""
     @State private var goalOptions=false
     @State private var customGoal=false
