@@ -21,6 +21,9 @@ jobs:
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER: ${{ secrets.ASC_ISSUER_ID }}
           KEY_P8: ${{ secrets.ASC_PRIVATE_KEY }}
+          DIST_P12: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          DIST_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          APP_PROFILE: ${{ secrets.WATERLINE_APPSTORE_PROFILE_BASE64 }}
           TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
@@ -37,4 +40,28 @@ jobs:
           /usr/bin/plutil -insert method -string app-store-connect "$options"
           /usr/bin/plutil -insert destination -string upload "$options"
           /usr/bin/plutil -insert teamID -string "$TEAM" "$options"
+          if [[ -n "$DIST_P12" || -n "$APP_PROFILE" ]]; then
+            : "${DIST_P12:?Missing iOS distribution certificate}" "${APP_PROFILE:?Missing Waterline App Store profile}"
+            signing="$RUNNER_TEMP/waterline-signing"
+            mkdir -m 700 "$signing"
+            keychain="$signing/distribution.keychain-db"
+            password="$(openssl rand -hex 24)"
+            trap 'rm -f "$key"; security delete-keychain "$keychain" || true; rm -rf "$signing"' EXIT
+            printf '%s' "$DIST_P12" | base64 -D > "$signing/id.p12"
+            printf '%s' "$APP_PROFILE" | base64 -D > "$signing/profile.mobileprovision"
+            security create-keychain -p "$password" "$keychain"
+            security unlock-keychain -p "$password" "$keychain"
+            security import "$signing/id.p12" -k "$keychain" -P "$DIST_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+            security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+            security cms -D -i "$signing/profile.mobileprovision" > "$signing/profile.plist"
+            uuid="$(plutil -extract UUID raw "$signing/profile.plist")"
+            profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+            mkdir -p "$profiles"
+            cp "$signing/profile.mobileprovision" "$profiles/$uuid.mobileprovision"
+            plutil -insert signingStyle -string manual "$options"
+            plutil -insert signingCertificate -string 'Apple Distribution' "$options"
+            /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$options"
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.epioneer.waterline string $uuid" "$options"
+          fi
           xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$RUNNER_TEMP/export" "${auth[@]}"

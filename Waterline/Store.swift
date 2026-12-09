@@ -10,6 +10,11 @@ struct Drink: Identifiable, Codable {
     var version = 1
     var uploaded = 0
 }
+struct ScanHint: Codable {
+    var profile: [Int]
+    var aspect: Double
+    var surface: Double
+}
 struct Journal: Codable {
     var capacity = 32, level = 32, goal = 64
     var fill = UUID()
@@ -17,6 +22,7 @@ struct Journal: Codable {
     var sync = false
     var removed: Set<UUID> = []
     var setup = false
+    var scanHint: ScanHint?
 }
 @MainActor final class Store: ObservableObject {
     @Published private(set) var data = Journal()
@@ -49,24 +55,24 @@ struct Journal: Codable {
             return true
         } catch { message = "Could not save on this iPhone: " + error.localizedDescription; return false }
     }
-    func refill(_ ounces:Int){ commit { $0.capacity=ounces; $0.level=ounces; $0.fill=UUID(); $0.setup=true } }
+    func refill(_ ounces:Int){ commit { $0.capacity=ounces; $0.level=ounces; $0.fill=UUID(); $0.scanHint=nil; $0.setup=true } }
     func goal(_ ounces:Int){ commit { $0.goal=ounces } }
-    func log(_ remaining:Int){
+    func log(_ remaining:Int, scanHint:ScanHint? = nil){
         guard remaining >= 0, remaining < data.level else {return}
-        commit { $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining }
+        commit { $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining; $0.scanHint=scanHint }
         Task { await flush() }
     }
     func edit(_ id:UUID,_ ounces:Int,_ date:Date){
         guard let i=data.drinks.firstIndex(where:{$0.id==id}) else{return}
         let difference=ounces-data.drinks[i].ounces
         if data.drinks[i].fill==data.fill && difference>data.level {message="This amount exceeds the water available in this fill.";return}
-        commit { if $0.drinks[i].fill==$0.fill {$0.level=min($0.capacity,$0.level-difference)}
+        commit { if $0.drinks[i].fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level-difference)}
             $0.drinks[i].ounces=ounces; $0.drinks[i].date=date; $0.drinks[i].version += 1 }
         Task { await flush() }
     }
     func delete(_ id:UUID){
         guard let drink=data.drinks.first(where:{$0.id==id}) else{return}
-        commit { if drink.fill==$0.fill {$0.level=min($0.capacity,$0.level+drink.ounces)}
+        commit { if drink.fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level+drink.ounces)}
             $0.drinks.removeAll{$0.id==id}; $0.removed.insert(id) }
         Task { await flush() }
     }

@@ -1,5 +1,5 @@
 // Score paired vertical walls, then horizontal edges inside those walls.
-function measureBottle(data,w,h) {
+function measureBottle(data,w,h,previous) {
   if(w<40||h<60)return null;
   const gray=new Float32Array(w*h);
   for(let i=0;i<gray.length;i++)gray[i]=(data[4*i]+2*data[4*i+1]+data[4*i+2])/4;
@@ -27,8 +27,24 @@ function measureBottle(data,w,h) {
   function peak(from,to){let y=Math.ceil(from);for(let j=y+1;j<=to;j++)if(scores[j]>scores[y])y=j;return y}
   const top=peak(3,h*.35),base=peak(h*.66,h-4);
   const pad=Math.max(5,Math.round((base-top)*.024));
+  // Compare edges in bottle-relative coordinates so a change in framing is tolerated.
+  const bins=96;
+  const profile=Array.from({length:bins},(_,i)=>Math.round(scores[Math.round(top+i*(base-top)/(bins-1))]));
+  if(previous && previous.profile && previous.profile.length===bins &&
+     Math.abs(Math.log(span/(base-top)/previous.aspect))<0.22){
+    for(let y=top+pad;y<=base-pad;y++){
+      const fraction=(y-top)/(base-top);
+      const bin=Math.round(fraction*(bins-1));
+      const prior=Math.max(...previous.profile.slice(Math.max(0,bin-1),bin+2));
+      // A stationary stripe is less useful than a new edge. Preserve a possible
+      // small sip near the last confirmed surface and allow current evidence to win.
+      if(Math.abs(fraction-previous.surface)>0.04)
+        scores[y]-=0.65*Math.min(scores[y],prior);
+      if(fraction<previous.surface-0.04) scores[y]*=0.65;
+    }
+  }
   const surface=peak(top+pad,base-pad);
   let rival=0;
   for(let y=top+pad;y<=base-pad;y++)if(Math.abs(y-surface)>pad)rival=Math.max(rival,scores[y]);
-  return {top,base,center,surface,clear:scores[top]>15&&scores[base]>15&&scores[surface]>14&&scores[surface]>1.45*rival};
+  return {top,base,center,surface,profile,aspect:span/(base-top),clear:scores[top]>15&&scores[base]>15&&scores[surface]>14&&scores[surface]>1.45*rival};
 }

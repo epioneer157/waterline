@@ -28,6 +28,8 @@ struct PhotoReview:View{
     @State private var surface=0.5
     @State private var adjusting=false
     @State private var ready=false
+    @State private var hint: ScanHint?
+    @State private var detectedBounds: ClosedRange<Double>?
     private var remaining:Int { Int((Double(store.data.capacity)*(base-surface)/(base-top)).rounded()) }
     var body:some View{
         NavigationStack{ScrollView{VStack(spacing:16){
@@ -47,7 +49,9 @@ struct PhotoReview:View{
                 Text("Full level"); Slider(value:$top,in:0...(base-0.02)).onChange(of:top){_,n in surface=max(n,surface)}
                 Text("Empty level"); Slider(value:$base,in:(top+0.02)...1).onChange(of:base){_,n in surface=min(n,surface)}
             }
-            Button("Save drink"){store.log(remaining);dismiss()}.yellowSave().disabled(!ready || remaining>=store.data.level)
+            Button("Save drink"){var confirmed = detectedBounds == (top...base) ? hint : nil
+                confirmed?.surface = (surface-top)/(base-top)
+                store.log(remaining, scanHint:confirmed);dismiss()}.yellowSave().disabled(!ready || remaining>=store.data.level)
             Button("Cancel"){dismiss()}
         }.padding()}.navigationTitle("Review water level")}.onAppear{estimate()}
     }
@@ -66,7 +70,15 @@ struct PhotoReview:View{
         }
         guard rendered else{adjusting=true;return}
         js.evaluateScript(code)
-        guard let value=js.objectForKeyedSubscript("measureBottle")?.call(withArguments:[bytes,w,h]),let found=value.toDictionary(),let a=found["top"] as? NSNumber,let b=found["base"] as? NSNumber,let y=found["surface"] as? NSNumber,b.doubleValue-a.doubleValue>Double(h)*0.04 else{adjusting=true;return}
+        var arguments:[Any] = [bytes,w,h]
+        if let prior=store.data.scanHint {
+            arguments.append(["profile":prior.profile,"aspect":prior.aspect,"surface":prior.surface] as [String:Any])
+        }
+        guard let value=js.objectForKeyedSubscript("measureBottle")?.call(withArguments:arguments),let found=value.toDictionary(),let a=found["top"] as? NSNumber,let b=found["base"] as? NSNumber,let y=found["surface"] as? NSNumber,b.doubleValue-a.doubleValue>Double(h)*0.04 else{adjusting=true;return}
         top=a.doubleValue/Double(h);base=b.doubleValue/Double(h);surface=min(base,max(top,y.doubleValue/Double(h)))
+        detectedBounds = top...base
+        if let profile=found["profile"] as? [Int], let aspect=found["aspect"] as? NSNumber {
+            hint=ScanHint(profile:profile,aspect:aspect.doubleValue,surface:(surface-top)/(base-top))
+        }
     }
 }
