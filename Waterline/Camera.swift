@@ -21,8 +21,9 @@ struct Camera:UIViewControllerRepresentable {
 }
 struct PhotoReview:View{
     @EnvironmentObject var store:Store
-    @Environment(\.dismiss) var dismiss
+    
     let image:UIImage
+    let close:()->Void
     @State private var top=0.15
     @State private var base=0.9
     @State private var surface=0.5
@@ -32,7 +33,9 @@ struct PhotoReview:View{
     @State private var detectedBounds: ClosedRange<Double>?
     private var remaining:Int { Int((Double(store.data.capacity)*(base-surface)/(base-top)).rounded()) }
     var body:some View{
-        NavigationStack{ScrollView{VStack(spacing:16){
+        VStack(alignment:.leading,spacing:12){
+            Text("Review water level").panelTitle()
+            Text("Drag the yellow line to the water surface if the estimate is off.").foregroundStyle(muted)
             Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
                 .overlay{GeometryReader{g in
                     Rectangle().fill(.white).frame(height:2).position(x:g.size.width/2,y:g.size.height*top)
@@ -43,17 +46,17 @@ struct PhotoReview:View{
                         .position(x:g.size.width/2,y:g.size.height*surface)
                         .gesture(DragGesture(minimumDistance:0,coordinateSpace:.named("photo")).onChanged{v in surface=min(base,max(top,v.location.y/g.size.height))})
                 }.coordinateSpace(name:"photo")}
-            Text("Move the yellow line to the water surface.").font(.footnote)
+            Text("Adjust waterline")
             Slider(value:$surface,in:top...base)
-            DisclosureGroup("Adjust full and empty levels",isExpanded:$adjusting){
+            DisclosureGroup("Set bottle bounds manually",isExpanded:$adjusting){
                 Text("Full level"); Slider(value:$top,in:0...(base-0.02)).onChange(of:top){_,n in surface=max(n,surface)}
                 Text("Empty level"); Slider(value:$base,in:(top+0.02)...1).onChange(of:base){_,n in surface=min(n,surface)}
             }
             Button("Save drink"){var confirmed = detectedBounds == (top...base) ? hint : nil
                 confirmed?.surface = (surface-top)/(base-top)
-                store.log(remaining, scanHint:confirmed);dismiss()}.yellowSave().disabled(!ready || remaining>=store.data.level)
-            Button("Cancel"){dismiss()}
-        }.padding()}.navigationTitle("Review water level")}.onAppear{estimate()}
+                store.log(remaining, scanHint:confirmed);close()}.yellowSave().disabled(!ready || remaining>=store.data.level)
+            Button("Cancel"){close()}.buttonStyle(ActionStyle())
+        }.panelCard().onAppear{estimate()}
     }
     private func estimate(){
         defer{ready=true}
@@ -82,3 +85,4 @@ struct PhotoReview:View{
         }
     }
 }
+
