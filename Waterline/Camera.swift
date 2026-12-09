@@ -1,22 +1,112 @@
 import SwiftUI
 import UIKit
 import JavaScriptCore
+import AVFoundation
 
-struct Camera:UIViewControllerRepresentable {
-    var finish:(UIImage?)->Void
-    func makeCoordinator()->Coordinator {Coordinator(finish)}
-    func makeUIViewController(context:Context)->UIImagePickerController{
-        let picker=UIImagePickerController()
-        picker.sourceType = .camera
-        picker.delegate=context.coordinator
-        return picker
+private final class BottlePreview: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+    var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+}
+
+struct Camera: View {
+    let finish: (UIImage?) -> Void
+    @StateObject private var capture = BottleCapture()
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            LiveBottlePreview(session: capture.session).ignoresSafeArea()
+            if let problem = capture.problem {
+                Text(problem).multilineTextAlignment(.center).padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            ZStack {
+                Button { capture.takePhoto(finish) } label: {
+                    Circle().fill(.white).padding(5)
+                        .overlay(Circle().stroke(.white, lineWidth: 3))
+                        .frame(width: 72, height: 72)
+                }.accessibilityLabel("Take bottle photo").disabled(!capture.ready)
+                    .opacity(capture.ready ? 1 : 0.45)
+                HStack {
+                    Button("Cancel") { finish(nil) }
+                        .padding(12).background(.black.opacity(0.65), in: Capsule())
+                    Spacer()
+                }
+            }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.foregroundStyle(.white).background(.black).statusBarHidden()
+        .task { await capture.start() }
+        .onDisappear { capture.stop() }
     }
-    func updateUIViewController(_ ui:UIViewControllerType,context:Context){}
-    final class Coordinator:NSObject,UIImagePickerControllerDelegate,UINavigationControllerDelegate{
-        let finish:(UIImage?)->Void
-        init(_ finish:@escaping (UIImage?)->Void){self.finish=finish}
-        func imagePickerControllerDidCancel(_ picker:UIImagePickerController){finish(nil)}
-        func imagePickerController(_ picker:UIImagePickerController,didFinishPickingMediaWithInfo info:[UIImagePickerController.InfoKey:Any]){finish(info[.originalImage] as? UIImage)}
+}
+
+private struct LiveBottlePreview: UIViewRepresentable {
+    let session: AVCaptureSession
+    func makeUIView(context: Context) -> BottlePreview {
+        let view = BottlePreview()
+        view.preview.videoGravity = .resizeAspectFill
+        view.preview.session = session
+        return view
+    }
+    func updateUIView(_ view: BottlePreview, context: Context) {}
+}
+
+private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "waterline.capture")
+    private let output = AVCapturePhotoOutput()
+    @Published private(set) var ready = false
+    @Published private(set) var problem: String?
+    private var completion: ((UIImage?) -> Void)?
+
+    @MainActor func start() async {
+        let granted = await AVCaptureDevice.requestAccess(for: .video)
+        guard !Task.isCancelled else { return }
+        guard granted else {
+            problem = "Allow camera access in iPhone Settings to take a bottle photo."
+            return
+        }
+        queue.async { [self] in
+            session.beginConfiguration()
+            session.sessionPreset = .photo
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration()
+                DispatchQueue.main.async { self.problem = "The camera is unavailable." }
+                return
+            }
+            session.addInput(input)
+            session.addOutput(output)
+            session.commitConfiguration()
+            session.startRunning()
+            DispatchQueue.main.async { self.ready = true }
+        }
+    }
+
+    func stop() {
+        completion = nil
+        queue.async { [self] in if session.isRunning { session.stopRunning() } }
+    }
+
+    func takePhoto(_ finish: @escaping (UIImage?) -> Void) {
+        guard ready else { return }
+        ready = false
+        completion = finish
+        queue.async { [self] in
+            if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+            output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        let image = photo.fileDataRepresentation().flatMap { UIImage(data: $0) }
+        DispatchQueue.main.async {
+            guard let finish = self.completion else { return }
+            self.completion = nil
+            if let image, error == nil { finish(image) }
+            else { self.ready = true; self.problem = "Couldn’t take that photo. Try again." }
+        }
     }
 }
 struct PhotoReview:View{
@@ -56,7 +146,7 @@ struct PhotoReview:View{
                 confirmed?.surface = (surface-top)/(base-top)
                 store.log(remaining, scanHint:confirmed);close()}.yellowSave().disabled(!ready || remaining>=store.data.level)
             Button("Cancel"){close()}.buttonStyle(ActionStyle())
-        }.panelCard().onAppear{estimate()}
+        }.padding(21).onAppear{estimate()}
     }
     private func estimate(){
         defer{ready=true}
