@@ -14,6 +14,8 @@ p=pathlib.Path(sys.argv[1])/'Library/Application Support/Waterline/journal.json'
 u=str(uuid.uuid4());now=datetime.datetime.now().replace(hour=9,minute=41,second=0,microsecond=0)
 p.write_text(json.dumps(dict(capacity=32,level=24,goal=64,fill=u,drinks=[dict(id=str(uuid.uuid4()),date=now.timestamp()-978307200,ounces=8,fill=u,version=1,uploaded=0)],sync=False,removed=[],setup=True)))
 PY
+python3 -m venv /tmp/wlpy
+/tmp/wlpy/bin/pip -q install pillow
 mkdir -p shots
 for screen in today calendar settings; do
  for mode in reference light dark; do
@@ -21,12 +23,16 @@ for screen in today calendar settings; do
   if [ "$mode" = reference ]; then appearance=light; fi
   xcrun simctl ui "$device" appearance "$appearance"
   xcrun simctl launch --terminate-running-process "$device" "$app" "$mode" "$screen"
-  sleep 3
+  for attempt in {1..15}; do
+   sleep 2
+   xcrun simctl io "$device" screenshot "shots/$screen-$mode.png"
+   /tmp/wlpy/bin/python -c 'from PIL import Image;import sys; im=Image.open(sys.argv[1]).convert("RGB"); im.thumbnail((150,320)); pixels=list(im.crop((0,40,im.width,im.height-20)).getdata());sys.exit(sum(1 for r,g,b in pixels if g-r>12 and b-r>10)<500)' "shots/$screen-$mode.png" && break
+   if [ "$attempt" = 15 ]; then exit 1; fi
+  done
+  sleep 2
   xcrun simctl io "$device" screenshot "shots/$screen-$mode.png"
  done
 done
-python3 -m venv /tmp/wlpy
-/tmp/wlpy/bin/pip -q install pillow
 /tmp/wlpy/bin/python - <<'PY'
 from PIL import Image,ImageDraw
 import base64,io

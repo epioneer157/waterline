@@ -16,10 +16,11 @@ struct ActionStyle: ButtonStyle {
     var background:Color = aqua
     var foreground:Color = teal
     var compact = false
+    var verticalPadding:CGFloat? = nil
     func makeBody(configuration:Configuration)->some View {
         configuration.label.font(.system(size:16,weight:.semibold))
             .padding(.horizontal,compact ? 12 : 14).frame(maxWidth:compact ? nil : .infinity)
-            .padding(.vertical,compact ? 10 : 14).foregroundStyle(foreground)
+            .padding(.vertical,verticalPadding ?? (compact ? 10 : 14)).foregroundStyle(foreground)
             .background(background,in:RoundedRectangle(cornerRadius:12)).opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -87,7 +88,7 @@ struct Home: View {
                     }.accessibilityAddTraits(tab==i ? .isSelected : [])
                 }
             }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,5).background(card).overlay(alignment:.top){Divider()}
-        }.background(page).foregroundStyle(ink).tint(teal)
+        }.font(.system(size:16)).background(page).foregroundStyle(ink).tint(teal)
         .sheet(isPresented:$showCamera){Camera{image in captured=image;showCamera=false}}
         .overlay {
             if panel != nil || deleting != nil {
@@ -130,11 +131,11 @@ struct Home: View {
                                 manual=min(store.data.level,max(0,Int((Double(store.data.capacity)*(102-106*v.location.y/g.size.height)/65).rounded())))
                             })}}}
                         Text("\(manual ?? store.data.level) fl oz left").font(.system(size:13))
-                        Button("Refill"){panel = .refill}.buttonStyle(ActionStyle(background:Color(red:0.09,green:0.42,blue:0.65),foreground:.white))
+                        Button("Refill"){panel = .refill}.buttonStyle(ActionStyle(background:Color(red:0.09,green:0.42,blue:0.65),foreground:.white,verticalPadding:10))
                     }.frame(width:112)
                 }
             }.padding(.horizontal,24).padding(.top,25).padding(.bottom,44)
-            .background(alignment:.bottom){GeometryReader{g in Ellipse().fill(palette(0x75dddf,0x226269)).frame(width:g.size.width*1.2,height:70).rotationEffect(.degrees(-4)).position(x:g.size.width/2,y:g.size.height+7)}}
+            .background(alignment:.bottom){GeometryReader{g in Ellipse().fill(palette(0x75dddf,0x226269)).frame(width:g.size.width*1.2,height:70).rotationEffect(.degrees(-4)).position(x:g.size.width/2,y:g.size.height+6)}}
             .background(palette(0xb1f0ed,0x20494d)).clipShape(RoundedRectangle(cornerRadius:20))
             if !store.data.setup {
                 VStack(alignment:.leading,spacing:12){
@@ -176,9 +177,9 @@ struct Home: View {
         VStack(alignment:.leading,spacing:12){Text("Settings").panelTitle()
             Toggle("Sync to Apple Health",isOn:Binding(get:{store.data.sync},set:{on in Task{await store.enable(on)}}))
             Text("Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted)
-            Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle())
-        }.panelCard()
+        }.toggleStyle(PrototypeCheckbox()).panelCard()
         ReminderCard(store:store)
+        Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle())
     }}
     var calendar:some View {VStack(spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Daily goal").panelTitle()
@@ -190,29 +191,43 @@ struct Home: View {
             }
         }.panelCard()
         VStack(alignment:.leading,spacing:12){
-            HStack{Button("‹"){move(-1)};Spacer();Text(month.formatted(.dateTime.month(.wide).year())).panelTitle();Spacer();Button("›"){move(1)}}.buttonStyle(ActionStyle(compact:true))
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7)){
-                let symbols=cal.veryShortStandaloneWeekdaySymbols
-                ForEach(0..<7,id:\.self){i in Text(symbols[(i+cal.firstWeekday-1)%7]).font(.caption)}
-                let first=cal.date(from:cal.dateComponents([.year,.month],from:month))!
-                let offset=(cal.component(.weekday,from:first)-cal.firstWeekday+7)%7
-                ForEach(0..<offset,id:\.self){_ in Color.clear.frame(height:1)}
-                ForEach(0..<(cal.range(of:.day,in:.month,for:first)?.count ?? 0),id:\.self){i in
-                    let d=cal.date(byAdding:.day,value:i,to:first)!
-                    Button{date=d}label:{ZStack{Circle().stroke(.teal.opacity(0.15),lineWidth:3)
-                        Circle().trim(from:0,to:min(1,CGFloat(total(d))/CGFloat(max(1,store.data.goal)))).stroke(.teal,lineWidth:3).rotationEffect(.degrees(-90))
-                        Text("\(i+1)").font(.caption).bold(cal.isDate(d,inSameDayAs:date))
-                    }.aspectRatio(1,contentMode:.fit).overlay{if cal.isDate(d,inSameDayAs:date){RoundedRectangle(cornerRadius:10).stroke(teal,lineWidth:2)}}}.buttonStyle(.plain)
+            HStack{Button{move(-1)}label:{Text("‹").frame(width:20)};Spacer();Text(month.formatted(.dateTime.month(.wide).year())).panelTitle();Spacer();Button{move(1)}label:{Text("›").frame(width:20)}}.buttonStyle(ActionStyle(compact:true))
+            let first=cal.date(from:cal.dateComponents([.year,.month],from:month))!
+            let offset=cal.component(.weekday,from:first)-1
+            let count=cal.range(of:.day,in:.month,for:first)?.count ?? 0
+            Grid(horizontalSpacing:3,verticalSpacing:3){
+                GridRow{
+                    ForEach(cal.shortStandaloneWeekdaySymbols,id:\.self){name in
+                        Text(name).font(.system(size:13)).frame(maxWidth:.infinity)
+                    }
+                }
+                ForEach(0..<((offset+count+6)/7),id:\.self){week in
+                    GridRow{
+                        ForEach(0..<7,id:\.self){column in
+                            let index=week*7+column-offset
+                            if index>=0 && index<count, let d=cal.date(byAdding:.day,value:index,to:first) {
+                                Button{date=d}label:{
+                                    ZStack{
+                                        Circle().strokeBorder(aqua,lineWidth:4)
+                                        Circle().inset(by:2).trim(from:0,to:min(1,CGFloat(total(d))/CGFloat(max(1,store.data.goal)))).stroke(teal,lineWidth:4).rotationEffect(.degrees(-90))
+                                        Text("\(index+1)").font(.system(size:14,weight:.semibold))
+                                    }.aspectRatio(1,contentMode:.fit).frame(maxWidth:39)
+                                    .frame(maxWidth:.infinity,minHeight:44)
+                                    .overlay{if cal.isDate(d,inSameDayAs:date){RoundedRectangle(cornerRadius:12).stroke(teal,lineWidth:2)}}
+                                }.buttonStyle(.plain)
+                            }else{Color.clear.frame(height:1)}
+                        }
+                    }
                 }
             }
-            Text("\(date.formatted(date:.abbreviated,time:.omitted)) · \(total(date)) of \(store.data.goal) fl oz")
+            Text("\(date.formatted(.dateTime.month(.abbreviated).day())) · \(total(date)) fl oz of \(store.data.goal) fl oz").foregroundStyle(muted)
         }.panelCard()
     }}
     func move(_ step:Int){month=cal.date(byAdding:.month,value:step,to:month)!;date=month}
 }
 struct GoalLabel:LabelStyle{
     let met:Bool
-    func makeBody(configuration:Configuration)->some View {HStack{configuration.icon.foregroundStyle(met ? Color.yellow:.teal);configuration.title}.font(.system(size:16))}
+    func makeBody(configuration:Configuration)->some View {HStack{configuration.icon.foregroundStyle(met ? gold:teal);configuration.title}.font(.system(size:16))}
 }
 struct Bottle:View {
     let level:Int,capacity:Int,editing:Bool
@@ -265,29 +280,44 @@ struct EditDrink:View{
         Button("Cancel"){close()}.buttonStyle(ActionStyle())
     }.panelCard().foregroundStyle(ink).onAppear{ounces=String(drink.ounces);time=drink.date}}
 }
+struct PrototypeCheckbox:ToggleStyle{
+    func makeBody(configuration:Configuration)->some View{
+        Button{configuration.isOn.toggle()}label:{
+            HStack{configuration.label.fontWeight(.semibold);Spacer()
+                RoundedRectangle(cornerRadius:6).fill(configuration.isOn ? teal : card)
+                    .overlay{RoundedRectangle(cornerRadius:6).stroke(configuration.isOn ? teal : muted,lineWidth:1)}
+                    .overlay{if configuration.isOn{Image(systemName:"checkmark").font(.system(size:15,weight:.bold)).foregroundStyle(card)}}
+                    .frame(width:24,height:24)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityValue(configuration.isOn ? "On":"Off")
+    }
+}
 struct ReminderCard:View {
     @ObservedObject var store:Store
     @State var enabled=UserDefaults.standard.bool(forKey:"reminderEnabled")
-    @State var hours=UserDefaults.standard.object(forKey:"reminderHours") as? Int ?? 2
+    @State var hours=String(UserDefaults.standard.object(forKey:"reminderHours") as? Int ?? 2)
     @State var start=Calendar.current.startOfDay(for:.now).addingTimeInterval(Double(UserDefaults.standard.object(forKey:"reminderMinute") as? Int ?? 540)*60)
     @State var stop=UserDefaults.standard.object(forKey:"reminderStop") as? Bool ?? true
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
         Text("Drink reminders").panelTitle()
         Toggle("Enable reminders",isOn:$enabled)
-        Text("Start time");DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden()
-        Stepper("Repeat every (hours): \(hours)",value:$hours,in:1...24)
+        VStack(alignment:.leading,spacing:6){Text("Start time");DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden()
+            .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
+        VStack(alignment:.leading,spacing:6){Text("Repeat every (hours)");TextField("Hours",text:$hours).keyboardType(.numberPad).padding(12).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         Toggle("Stop when I reach my daily goal",isOn:$stop)
+        Text("Allow notifications on this iPhone to receive your drink reminders.").foregroundStyle(muted)
         Button("Save reminders"){Task{await save()}}.yellowSave()
         if !status.isEmpty{Text(status).foregroundStyle(muted)}
-    }.panelCard()}
+    }.toggleStyle(PrototypeCheckbox()).panelCard()}
     @MainActor func save() async {
+        guard let interval=Int(hours),(1...24).contains(interval) else {status="Enter an interval from 1 to 24 hours.";return}
         if enabled {
             let allowed=(try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) ?? false
             guard allowed else{status="Allow Waterline notifications in iPhone Settings.";return}
         }
         let defaults=UserDefaults.standard, c=Calendar.current
-        defaults.set(enabled,forKey:"reminderEnabled");defaults.set(hours,forKey:"reminderHours")
+        defaults.set(enabled,forKey:"reminderEnabled");defaults.set(interval,forKey:"reminderHours")
         defaults.set(c.component(.hour,from:start)*60+c.component(.minute,from:start),forKey:"reminderMinute")
         defaults.set(stop,forKey:"reminderStop")
         await scheduleReminders(store.data);status=enabled ? "Reminders saved." : "Reminders turned off."
