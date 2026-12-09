@@ -19,8 +19,8 @@ struct ActionStyle: ButtonStyle {
     var verticalPadding:CGFloat? = nil
     func makeBody(configuration:Configuration)->some View {
         configuration.label.font(.system(size:16,weight:.semibold))
-            .padding(.horizontal,compact ? 12 : 14).frame(maxWidth:compact ? nil : .infinity)
-            .padding(.vertical,verticalPadding ?? (compact ? 10 : 14)).foregroundStyle(foreground)
+            .padding(.horizontal,14).frame(maxWidth:compact ? nil : .infinity)
+            .padding(.vertical,verticalPadding ?? (compact ? 10 : 14)).frame(minHeight:compact ? 44 : nil).foregroundStyle(foreground)
             .background(background,in:RoundedRectangle(cornerRadius:12)).opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -158,17 +158,17 @@ struct Home: View {
             }
             VStack(alignment:.leading,spacing:12){
                 Text("Today’s drinks").panelTitle()
-                Text("Add a drink by taking a photo or clicking the bottle above.").foregroundStyle(muted)
+                Text("Add a drink by taking a photo or clicking the bottle above.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,8)
                 if rows(day).isEmpty{Text("Your first drink will appear here.").foregroundStyle(muted)}
                 ForEach(rows(day)){d in
                     HStack(spacing:8){
                         ViewThatFits(in:.horizontal){HStack{amount(d);clock(d)};VStack(alignment:.leading){amount(d);clock(d)}}
                         Spacer(minLength:0)
                         Button("Edit"){panel = .edit(d)};Button("×"){deleting=d}.accessibilityLabel("Delete drink")
-                    }.buttonStyle(ActionStyle(compact:true))
+                    }.buttonStyle(ActionStyle(compact:true)).padding(.vertical,5)
                     Divider()
                 }
-            }.panelCard()
+            }.padding(.bottom,12).panelCard()
         }
     }
     func amount(_ d:Drink)->some View {HStack(spacing:4){Image("wl-drink").resizable().scaledToFit().frame(width:20,height:24).foregroundStyle(teal);Text("\(d.ounces) fl oz")}}
@@ -176,7 +176,7 @@ struct Home: View {
     var settings:some View {VStack(alignment:.leading,spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Settings").panelTitle()
             Toggle("Sync to Apple Health",isOn:Binding(get:{store.data.sync},set:{on in Task{await store.enable(on)}}))
-            Text("Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted)
+            Text("Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
         }.toggleStyle(PrototypeCheckbox()).panelCard()
         ReminderCard(store:store)
         Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle())
@@ -220,7 +220,7 @@ struct Home: View {
                     }
                 }
             }
-            Text("\(date.formatted(.dateTime.month(.abbreviated).day())) · \(total(date)) fl oz of \(store.data.goal) fl oz").foregroundStyle(muted)
+            Text("\(date.formatted(.dateTime.month(.abbreviated).day())) · \(total(date)) fl oz of \(store.data.goal) fl oz").foregroundStyle(muted).padding(.top,4)
         }.panelCard()
     }}
     func move(_ step:Int){month=cal.date(byAdding:.month,value:step,to:month)!;date=month}
@@ -301,12 +301,12 @@ struct ReminderCard:View {
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
         Text("Drink reminders").panelTitle()
-        Toggle("Enable reminders",isOn:$enabled)
-        VStack(alignment:.leading,spacing:6){Text("Start time");DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden()
+        Toggle("Enable reminders",isOn:$enabled).padding(.vertical,4)
+        VStack(alignment:.leading,spacing:6){Text("Start time");Text(start.formatted(date:.omitted,time:.shortened)).overlay {DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden().opacity(0.02)}
             .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         VStack(alignment:.leading,spacing:6){Text("Repeat every (hours)");TextField("Hours",text:$hours).keyboardType(.numberPad).padding(12).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         Toggle("Stop when I reach my daily goal",isOn:$stop)
-        Text("Allow notifications on this iPhone to receive your drink reminders.").foregroundStyle(muted)
+        Text("Allow notifications on this iPhone to receive drink reminders at the times you choose.").foregroundStyle(muted).lineSpacing(3).padding(.vertical,4)
         Button("Save reminders"){Task{await save()}}.yellowSave()
         if !status.isEmpty{Text(status).foregroundStyle(muted)}
     }.toggleStyle(PrototypeCheckbox()).panelCard()}
