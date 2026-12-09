@@ -47,6 +47,7 @@ enum Panel: Identifiable {
 struct Home: View {
     @EnvironmentObject var store:Store
     @State var panel:Panel?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showCamera=false
     @State private var reminderTask:Task<Void,Never>?
     @State var captured:UIImage?
@@ -89,7 +90,18 @@ struct Home: View {
                 }
             }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,5).background(card).overlay(alignment:.top){Divider()}
         }.font(.system(size:16)).background(page).foregroundStyle(ink).tint(teal)
-        .sheet(isPresented:$showCamera){Camera{image in captured=image;showCamera=false}}
+         .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil}) {
+            Group {
+                if let image=captured {
+                    ScrollView {PhotoReview(image:image){showCamera=false}.padding(18)}
+                        .background(page).foregroundStyle(ink).tint(teal)
+                } else {
+                    Camera { image in
+                        if let image {captured=image} else {showCamera=false}
+                    }.ignoresSafeArea()
+                }
+            }.interactiveDismissDisabled()
+        }
         .overlay {
             if panel != nil || deleting != nil {
                 ZStack {
@@ -125,7 +137,9 @@ struct Home: View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 if store.data.setup {
                     VStack(spacing:5){
-                        Bottle(level:manual ?? store.data.level,capacity:store.data.capacity,editing:manual != nil)
+                        Bottle(fraction:CGFloat(manual ?? store.data.level)/CGFloat(max(1,store.data.capacity)),editing:manual != nil)
+                            .animation(reduceMotion || manual != nil ? nil : .easeInOut(duration:0.48),value:CGFloat(manual ?? store.data.level)/CGFloat(max(1,store.data.capacity)))
+                            .accessibilityLabel("Bottle, \(manual ?? store.data.level) fluid ounces left")
                             .frame(width:96,height:159).contentShape(Rectangle()).onTapGesture{manual=manual ?? store.data.level}
                             .overlay {if manual != nil {GeometryReader{g in Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in
                                 manual=min(store.data.level,max(0,Int((Double(store.data.capacity)*(102-106*v.location.y/g.size.height)/65).rounded())))
@@ -151,15 +165,12 @@ struct Home: View {
                     Button("Save drink"){store.log(value);manual=nil}.yellowSave().disabled(value>=store.data.level).opacity(value>=store.data.level ? 0.55 : 1)
                     Button("Cancel"){manual=nil}.buttonStyle(ActionStyle())
                 }.panelCard()
-            } else if let image=captured {
-                PhotoReview(image:image){captured=nil}
             } else {
                 Button("Take a bottle photo"){if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
             }
             VStack(alignment:.leading,spacing:12){
                 Text("Today’s drinks").panelTitle()
                 Text("Add a drink by taking a photo or clicking the bottle above.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,8)
-                if rows(day).isEmpty{Text("Your first drink will appear here.").foregroundStyle(muted)}
                 ForEach(rows(day)){d in
                     HStack(spacing:8){
                         ViewThatFits(in:.horizontal){HStack{amount(d);clock(d)};VStack(alignment:.leading){amount(d);clock(d)}}
@@ -179,7 +190,7 @@ struct Home: View {
             Text("Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
         }.toggleStyle(PrototypeCheckbox()).panelCard()
         ReminderCard(store:store)
-        Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle())
+        Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle()).padding(21).background(.white,in:RoundedRectangle(cornerRadius:20))
     }}
     var calendar:some View {VStack(spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Daily goal").panelTitle()
@@ -229,8 +240,10 @@ struct GoalLabel:LabelStyle{
     let met:Bool
     func makeBody(configuration:Configuration)->some View {HStack{configuration.icon.foregroundStyle(met ? gold:teal);configuration.title}.font(.system(size:16))}
 }
-struct Bottle:View {
-    let level:Int,capacity:Int,editing:Bool
+struct Bottle:View, Animatable {
+    var fraction:CGFloat
+    let editing:Bool
+    var animatableData:CGFloat {get{fraction} set{fraction=newValue}}
     var body:some View {Canvas{ctx,size in
         ctx.scaleBy(x:size.width/64,y:size.height/106)
         var p=Path();p.move(to:CGPoint(x:23,y:18));p.addLine(to:CGPoint(x:23,y:25))
@@ -239,13 +252,13 @@ struct Bottle:View {
         p.addLine(to:CGPoint(x:47,y:102));p.addQuadCurve(to:CGPoint(x:54,y:95),control:CGPoint(x:54,y:102))
         p.addLine(to:CGPoint(x:54,y:46));p.addCurve(to:CGPoint(x:41,y:25),control1:CGPoint(x:54,y:34),control2:CGPoint(x:41,y:33))
         p.addLine(to:CGPoint(x:41,y:18));p.closeSubpath()
-        let y=102-65*CGFloat(level)/CGFloat(max(1,capacity))
+        let y=102-65*fraction
         var fill=ctx;fill.clip(to:p);fill.fill(Path(CGRect(x:10,y:y,width:44,height:102-y)),with:.color(palette(0x79dce2,0x55aeb5)))
-        if level>0 {fill.fill(Path(CGRect(x:10,y:y-1,width:44,height:2)),with:.color(teal))}
+        if fraction>0 {fill.fill(Path(CGRect(x:10,y:y-1,width:44,height:2)),with:.color(teal))}
         ctx.stroke(p,with:.color(ink),lineWidth:2)
         ctx.stroke(Path(CGRect(x:21,y:6,width:22,height:12)),with:.color(ink),lineWidth:2)
         if editing {ctx.fill(Path(roundedRect:CGRect(x:11,y:y-1.5,width:42,height:3),cornerRadius:1.5),with:.color(gold))}
-    }.accessibilityLabel("Bottle, \(level) fluid ounces left")}
+    }}
 }
 struct QuantityPicker:View{
     
@@ -298,23 +311,41 @@ struct ReminderCard:View {
     @State var hours=String(UserDefaults.standard.object(forKey:"reminderHours") as? Int ?? 2)
     @State var start=Calendar.current.startOfDay(for:.now).addingTimeInterval(Double(UserDefaults.standard.object(forKey:"reminderMinute") as? Int ?? 540)*60)
     @State var stop=UserDefaults.standard.object(forKey:"reminderStop") as? Bool ?? true
+    @Environment(\.scenePhase) private var phase
+    @State private var permission:UNAuthorizationStatus = .notDetermined
+    private var allowed:Bool { [.authorized,.provisional,.ephemeral].contains(permission) }
+    @MainActor private func refreshPermission() async {
+        let settings=await UNUserNotificationCenter.current().notificationSettings()
+        permission=settings.authorizationStatus
+    }
+    @MainActor private func requestPermission() async {
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
+        await refreshPermission()
+    }
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
         Text("Drink reminders").panelTitle()
         Toggle("Enable reminders",isOn:$enabled).padding(.vertical,4)
+            .onChange(of:enabled){_,on in if on && permission == .notDetermined {Task{await requestPermission()}}}
         VStack(alignment:.leading,spacing:6){Text("Start time");Text(start.formatted(date:.omitted,time:.shortened)).overlay {DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden().opacity(0.02)}
-            .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
+            .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}.disabled(!allowed).opacity(allowed ? 1 : 0.55)
         VStack(alignment:.leading,spacing:6){Text("Repeat every (hours)");TextField("Hours",text:$hours).keyboardType(.numberPad).padding(12).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         Toggle("Stop when I reach my daily goal",isOn:$stop)
         Text("Allow notifications on this iPhone to receive drink reminders at the times you choose.").foregroundStyle(muted).lineSpacing(3).padding(.vertical,4)
+        if permission == .denied, let url=URL(string:UIApplication.openNotificationSettingsURLString) {
+            HStack(spacing:4){Text("Allow notifications in");Link("iPhone Settings",destination:url).underline()}
+        } else if permission == .notDetermined {
+            Button("Allow notifications"){Task{await requestPermission()}}.buttonStyle(ActionStyle())
+        }
         Button("Save reminders"){Task{await save()}}.yellowSave()
         if !status.isEmpty{Text(status).foregroundStyle(muted)}
-    }.toggleStyle(PrototypeCheckbox()).panelCard()}
+    }.toggleStyle(PrototypeCheckbox()).panelCard().task(id:phase){if phase == .active {await refreshPermission()}}}
     @MainActor func save() async {
         guard let interval=Int(hours),(1...24).contains(interval) else {status="Enter an interval from 1 to 24 hours.";return}
         if enabled {
-            let allowed=(try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) ?? false
-            guard allowed else{status="Allow Waterline notifications in iPhone Settings.";return}
+            await refreshPermission()
+            if permission == .notDetermined {await requestPermission()}
+            guard allowed else{status="Notifications must be allowed to save enabled reminders.";return}
         }
         let defaults=UserDefaults.standard, c=Calendar.current
         defaults.set(enabled,forKey:"reminderEnabled");defaults.set(interval,forKey:"reminderHours")
