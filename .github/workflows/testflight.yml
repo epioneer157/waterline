@@ -60,7 +60,8 @@ jobs:
             mkdir -p "$profiles"
             cp "$signing/profile.mobileprovision" "$profiles/$uuid.mobileprovision"
             plutil -insert signingStyle -string manual "$options"
-            plutil -insert signingCertificate -string 'Apple Distribution' "$options"
+            fingerprint="$(python3 -c 'import hashlib, plistlib, sys; print(hashlib.sha1(plistlib.loads(open(sys.argv[1], "rb").read())["DeveloperCertificates"][0]).hexdigest().upper())' "$signing/profile.plist")"
+            plutil -insert signingCertificate -string "$fingerprint" "$options"
             /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$options"
             /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.epioneer.waterline string $uuid" "$options"
           fi
