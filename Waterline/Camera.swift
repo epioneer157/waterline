@@ -23,7 +23,9 @@ struct PhotoReview:View{
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     let image:UIImage
-    @State private var top=0.15,base=0.9,surface=0.5
+    @State private var top=0.15
+    @State private var base=0.9
+    @State private var surface=0.5
     @State private var adjusting=false
     @State private var ready=false
     private var remaining:Int { Int((Double(store.data.capacity)*(base-surface)/(base-top)).rounded()) }
