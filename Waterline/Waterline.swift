@@ -91,14 +91,26 @@ struct Home: View {
             }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,5).background(card).overlay(alignment:.top){Divider()}
         }.font(.system(size:16)).background(page).foregroundStyle(ink).tint(teal)
          .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil}) {
-            Group {
+            ZStack {
+                Color.black.ignoresSafeArea()
                 if let image=captured {
-                    ScrollView {PhotoReview(image:image){showCamera=false}.padding(18)}
-                        .background(page).foregroundStyle(ink).tint(teal)
+                    Color.clear.overlay { GeometryReader { bounds in
+                        Image(uiImage:image).resizable().scaledToFill()
+                            .frame(width:bounds.size.width,height:bounds.size.height).clipped()
+                    }}.ignoresSafeArea().accessibilityHidden(true)
+                    ScrollView {
+                        PhotoReview(image:image){showCamera=false}
+                            .frame(maxWidth:540).frame(maxWidth:.infinity)
+                    }
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .background(card.ignoresSafeArea(edges:.bottom))
+                    .foregroundStyle(ink).tint(teal)
+                    .transition(.move(edge:.bottom)).zIndex(1)
                 } else {
                     Camera { image in
-                        if let image {captured=image} else {showCamera=false}
-                    }.ignoresSafeArea()
+                        guard let image else {showCamera=false;return}
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.35)){captured=image}
+                    }.transition(.identity)
                 }
             }.interactiveDismissDisabled()
         }
