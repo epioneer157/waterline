@@ -65,6 +65,7 @@ struct Home: View {
     @State var captured:UIImage?
     @State var manual:Int?
     @State var deleting:Drink?
+    @State private var tooltipDay:Date?
     @State var date=Date.now
     @State var month=Date.now
     let cal=Calendar.current
@@ -254,7 +255,7 @@ struct Home: View {
                         ForEach(0..<7,id:\.self){column in
                             let index=week*7+column-offset
                             if index>=0 && index<count, let d=cal.date(byAdding:.day,value:index,to:first) {
-                                Button{date=d}label:{
+                                Button{date=d;tooltipDay = tooltipDay == d ? nil : d}label:{
                                     ZStack{
                                         Circle().strokeBorder(aqua,lineWidth:4)
                                         Circle().inset(by:2).trim(from:0,to:min(1,CGFloat(total(d))/CGFloat(max(1,store.data.goal)))).stroke(teal,lineWidth:4).rotationEffect(.degrees(-90))
@@ -263,15 +264,24 @@ struct Home: View {
                                     .frame(maxWidth:.infinity,minHeight:44)
                                     .overlay{if cal.isDate(d,inSameDayAs:date){RoundedRectangle(cornerRadius:12).stroke(teal,lineWidth:2)}}
                                 }.buttonStyle(.plain)
+                                .accessibilityValue("\(total(d)) ounces")
+                                .overlay(alignment:.top){
+                                    if tooltipDay == d {
+                                        Text("\(total(d)) oz").font(.caption.bold()).monospacedDigit()
+                                            .padding(.horizontal,9).padding(.vertical,5)
+                                            .foregroundStyle(.white).background(darkInk,in:Capsule())
+                                            .fixedSize().offset(y:-25).allowsHitTesting(false)
+                                    }
+                                }
                             }else{Color.clear.frame(height:1)}
                         }
-                    }
+                    }.zIndex(tooltipDay.map{(cal.component(.day,from:$0)-1+offset)/7 == week} == true ? 1 : 0)
                 }
-            }
+            }.onDisappear{tooltipDay=nil}
             Text("\(date.formatted(.dateTime.month(.abbreviated).day())) · \(total(date)) fl oz of \(store.data.goal) fl oz").foregroundStyle(muted).padding(.top,4)
         }.panelCard()
     }}
-    func move(_ step:Int){month=cal.date(byAdding:.month,value:step,to:month)!;date=month}
+    func move(_ step:Int){tooltipDay=nil;month=cal.date(byAdding:.month,value:step,to:month)!;date=month}
 }
 struct GoalLabel:LabelStyle{
     let met:Bool
