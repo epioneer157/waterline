@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Contact Waterline support.">
+  <meta name="theme-color" content="#edfbfa">
+  <title>Support | Waterline</title>
+  
+  <link rel="icon" type="image/png" href="/assets/bottle.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/support.js"></script>
+</head>
+<body>
+  
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="/" aria-label="Waterline home">
+      <img class="brand-icon" src="/assets/bottle.png" width="34" height="34" alt="">
+      Waterline
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="/">Home</a>
+      <a href="/support/">Support</a>
+    </nav>
+  </header>
+    <main class="support-section wrap community-layout" id="content" tabindex="-1" aria-labelledby="support-heading">
+      <div class="community-intro">
+        <h1 id="support-heading">Support</h1>
+        <p>Have a question or run into a problem? Send a private message and we’ll reply by email.</p>
+      </div>
+      <div class="community-card">
+        <form id="support-form" name="waterline-support" method="post" action="/support/" data-netlify="true" netlify-honeypot="company">
+          <input type="hidden" name="form-name" value="waterline-support">
+          <label hidden>Leave this field blank <input name="company" tabindex="-1" autocomplete="off"></label>
+          <label>Name <span class="optional">(optional)</span><input name="name" autocomplete="name" maxlength="100"></label>
+          <label>Email address <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label>How can we help? <textarea name="message" rows="4" maxlength="2000" required></textarea></label>
+          <p>We use your email and message to respond to your request. <a href="/privacy/">Privacy Policy</a></p>
+          <button class="button" type="submit">Send message</button>
+          <p id="support-status" class="status" role="status"></p>
+        </form>
+      </div>
+    </main>
+  <footer class="site-footer">
+    <div class="wrap footer-content">
+      <a class="brand" href="/">Waterline</a>
+      <nav aria-label="Footer navigation">
+        <a href="/support/">Support</a>
+        <a href="/privacy/">Privacy Policy</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

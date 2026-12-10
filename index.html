@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Track your water intake with a photo or a swipe.">
+  <meta name="theme-color" content="#edfbfa">
+  <title>Waterline — Bottle Tracker for iPhone</title>
+  
+  <link rel="icon" type="image/png" href="assets/bottle.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="/feedback.js"></script>
+</head>
+<body>
+  
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header wrap" id="top">
+    <a class="brand" href="/" aria-label="Waterline home">
+      <img class="brand-icon" src="assets/bottle.png" width="34" height="34" alt="">
+      Waterline
+    </a>
+    <nav id="site-nav" aria-label="Main navigation">
+      <a href="#preview">App preview</a>
+      <a href="#features">Features</a>
+      <a href="#feedback">Feedback</a>
+      <a href="/support/">Support</a>
+    </nav>
+  </header>
+  <main id="content" tabindex="-1">
+    <div id="public-site">
+    <section class="hero wrap"><div><h1>Every sip <em>counts.</em></h1>
+<p class="hero-description">Turn your clear water bottle into a drink tracker. Snap a photo or slide the waterline to see how much you drank.</p>
+<a class="button download" href="https://apps.apple.com/us/app/id6845247022">Waterline on the App Store ↗</a>
+<p class="price">First drink free. Then try 7 days free, followed by $1.99/month unless canceled.</p></div>
+<div class="tank" id="preview"><div class="meter"><strong id="ounces">8</strong> fl oz drunk</div><div class="vessel"><div class="liquid" id="liquid"></div></div><label for="level">Try moving the waterline</label><input id="level" aria-label="Water remaining in a 32 ounce bottle" type="range" min="0" max="32" value="24"></div></section>
+<section class="features wrap" id="features"><h2>One bottle. Two ways to log.</h2><div class="feature-grid">
+<article><h3>Snap a photo</h3><p>Waterline estimates the level of your clear bottle. Adjust the yellow line and save your drink.</p></article>
+<article><h3>Slide to log</h3><p>Touch the bottle on Today and drag to the water that’s left. Waterline calculates the difference.</p></article>
+<article><h3>See your progress</h3><p>Set your daily goal, explore your calendar, and schedule reminders between your first and last sip.</p></article></div></section>
+<script>const level=document.querySelector('#level');level.oninput=()=>{document.querySelector('#liquid').style.height=level.value/32*100+'%';document.querySelector('#ounces').textContent=32-level.value;level.setAttribute('aria-valuetext',level.value+' ounces remaining')};</script>
+<section class="feedback-section" id="feedback" aria-labelledby="feedback-heading">
+      <div class="wrap community-layout">
+        <div class="community-intro">
+          <h2 id="feedback-heading">Feedback</h2>
+          <p>Suggest a feature or vote for the ideas you’d use most. The requests with the most votes appear first.</p>
+          <button class="button" id="idea-open" type="button" aria-haspopup="dialog">Recommend a feature</button>
+        </div>
+        <div class="community-card">
+          <h3>Feature requests</h3>
+          <p>One vote per request per verified account.</p>
+          <div class="account">
+            <span id="account-status">Checking account…</span>
+            <div class="account-actions">
+              <a class="text-link" id="review-link" href="?review=1" hidden>Review requests</a>
+              <button class="text-link" id="account-action" type="button" hidden></button>
+            </div>
+          </div>
+          <p id="board-status" class="status" role="status">Loading requests…</p>
+          <div id="requests"></div>
+          <noscript>Enable JavaScript to use the feedback board.</noscript>
+        </div>
+      </div>
+    </section>
+    <section class="support-section wrap" id="support" aria-labelledby="support-heading">
+      <h2 id="support-heading">Support</h2>
+      <p>Have a question about Waterline?</p>
+      <a class="button" href="/support/">Contact support</a>
+    </section>
+    </div>
+    <section class="wrap review-board" id="review-board" hidden aria-labelledby="review-heading">
+      <a href="/#feedback">Back to feedback</a>
+      <header class="review-heading">
+        <div>
+          <h1 id="review-heading">Review feature requests</h1>
+          <p>Approve an idea to publish it for voting, or reject it to remove it from the queue.</p>
+        </div>
+        <button class="text-link" id="review-account-action" type="button" hidden></button>
+      </header>
+      <p id="review-status" class="status" role="status">Loading review queue…</p>
+      <div id="review-requests"></div>
+    </section>
+  </main>
+  <footer class="site-footer" id="site-footer">
+    <div class="wrap footer-content">
+      <a class="brand" href="#top"><img class="brand-icon" src="assets/bottle.png" width="34" height="34" alt="">Waterline</a>
+      <nav aria-label="Footer navigation"><a href="#feedback">Feedback</a><a href="/support/">Support</a><a href="/privacy/">Privacy Policy</a></nav>
+    </div>
+  </footer>
+  <dialog id="idea-dialog" aria-labelledby="idea-heading" aria-describedby="idea-description">
+    <button class="close" type="button" aria-label="Close feature form" id="idea-close">×</button>
+    <h2 id="idea-heading">Recommend a feature</h2>
+    <p id="idea-description">Requests stay private until approved. Leave out personal information since approved requests are public.</p>
+    <form id="idea-form">
+      <label for="idea-title">Request title</label>
+      <input id="idea-title" name="title" required minlength="5" maxlength="80" autofocus>
+      <label for="idea-details">What would it help you do?</label>
+      <textarea id="idea-details" name="details" rows="4" required minlength="15" maxlength="700"></textarea>
+      <button class="button" type="submit">Submit request</button>
+      <p id="idea-status" class="status" role="status"></p>
+    </form>
+  </dialog>
+  <dialog id="auth-dialog" aria-labelledby="auth-title" aria-describedby="auth-description">
+    <button class="close" type="button" aria-label="Close sign-in form" id="auth-close">×</button>
+    <h2 id="auth-title">Sign in</h2>
+    <p id="auth-description">Sign in with a verified email account to vote and submit requests.</p>
+    <form id="auth-form">
+      <label id="email-field">Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label id="password-field">Password <input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+      <button type="submit" class="button" id="auth-submit">Sign in</button>
+      <p id="auth-status" class="status" role="status"></p>
+    </form>
+    <div class="auth-links"><button type="button" class="text-link" id="auth-switch">Create an account</button><button type="button" class="text-link" id="auth-forgot">Forgot password?</button></div>
+  </dialog>
+  <template id="request-template">
+    <article class="request">
+      <button type="button" class="vote"><strong data-count></strong><span data-vote-label>Vote</span></button>
+      <div><h3></h3><p></p></div>
+    </article>
+  </template>
+  <template id="review-template">
+    <article class="community-card review-card">
+      <h2>Pending request</h2>
+      <form>
+        <label>Public title<input name="title" required minlength="5" maxlength="80"></label>
+        <label>Public details<textarea name="details" required minlength="15" maxlength="700" rows="4"></textarea></label>
+        <div class="review-actions">
+          <button class="button" type="submit">Approve and publish</button>
+          <button class="button secondary" type="button" data-reject>Reject request</button>
+        </div>
+      </form>
+    </article>
+  </template>
+</body>
+</html>
