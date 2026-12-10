@@ -21,6 +21,17 @@ struct Journal: Codable {
     var drinks: [Drink] = []
     var sync = false
     var removed: Set<UUID> = []
+    // Older journals recorded all local deletions in removed, regardless of sync.
+    // Only explicit deletions made with sync enabled may reach Health.
+    var pendingHealthDeletes: Set<UUID>?
+    mutating func recordDeletion(_ id: UUID) {
+        removed.insert(id)
+        if sync {
+            var pending = pendingHealthDeletes ?? []
+            pending.insert(id)
+            pendingHealthDeletes = pending
+        }
+    }
     var setup = false
     var scanHint: ScanHint?
 }
@@ -75,7 +86,7 @@ struct Journal: Codable {
     func delete(_ id:UUID){
         guard let drink=data.drinks.first(where:{$0.id==id}) else{return}
         commit { if drink.fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level+drink.ounces)}
-            $0.drinks.removeAll{$0.id==id}; $0.removed.insert(id) }
+            $0.drinks.removeAll{$0.id==id}; $0.recordDeletion(id) }
         Task { await flush() }
     }
     func enable(_ on:Bool) async {
@@ -94,10 +105,10 @@ struct Journal: Codable {
         working=true; defer {working=false}
         do {
             while data.sync {
-                if let id=data.removed.first {
+                if let id=data.pendingHealthDeletes?.first {
                     let predicate=HKQuery.predicateForObjects(withMetadataKey:HKMetadataKeySyncIdentifier,allowedValues:[id.uuidString])
                     _ = try await health.deleteObjects(of:water,predicate:predicate)
-                    guard commit({$0.removed.remove(id)}) else{return}
+                    guard commit({$0.pendingHealthDeletes?.remove(id)}) else{return}
                 } else if let d=data.drinks.first(where:{$0.uploaded<$0.version}) {
                     let sample=HKQuantitySample(type:water,quantity:HKQuantity(unit:unit,doubleValue:Double(d.ounces)),start:d.date,end:d.date,metadata:[HKMetadataKeySyncIdentifier:d.id.uuidString,HKMetadataKeySyncVersion:d.version,HKMetadataKeyWasUserEntered:true])
                     try await health.save(sample)
