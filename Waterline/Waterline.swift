@@ -44,6 +44,7 @@ final class ReminderPresentation: NSObject, UIApplicationDelegate, UNUserNotific
     @Environment(\.scenePhase) var phase
     var body: some Scene {
         WindowGroup { Home().environmentObject(store).tint(.teal)
+            .task {await store.membership.observe()}
             .task {await store.flush()}
             .onChange(of:phase){ _,p in if p == .active {Task {await store.flush()}} }
             .alert("Waterline",isPresented:Binding(get:{store.message != nil},set:{if !$0 {store.message=nil}})){Button("OK"){store.message=nil}} message:{Text(store.message ?? "")}
@@ -105,7 +106,10 @@ struct Home: View {
                 }
             }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,5).background(card).overlay(alignment:.top){Divider()}
         }.font(.system(size:16)).background(page).foregroundStyle(ink).tint(teal)
-         .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil;if celebrateAfterCamera {celebrateAfterCamera=false;celebration=Date()}}) {
+         .sheet(isPresented:Binding(get:{store.offerRequested && captured == nil && !showCamera},set:{if !$0 {store.offerRequested=false}})){
+            MembershipOffer(membership:store.membership)
+        }
+        .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil;if celebrateAfterCamera {celebrateAfterCamera=false;celebration=Date()}}) {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let image=captured {
@@ -176,6 +180,7 @@ struct Home: View {
                                 GeometryReader { bounds in
                                     Color.clear.contentShape(Rectangle())
                                         .gesture(DragGesture(minimumDistance:0).onChanged { touch in
+                                            guard store.beginDrink() else{return}
                                             let fraction=(102-106*touch.location.y/bounds.size.height)/65
                                             manual=min(store.data.level,max(0,Int((CGFloat(store.data.capacity)*fraction).rounded())))
                                         })
@@ -204,7 +209,7 @@ struct Home: View {
                     Button("Cancel"){manual=nil}.buttonStyle(ActionStyle())
                 }.panelCard()
             } else {
-                Button("Take a bottle photo"){if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
+                Button("Take a bottle photo"){guard store.beginDrink() else{return};if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
             }
             VStack(alignment:.leading,spacing:12){
                 Text("Today’s drinks").panelTitle()

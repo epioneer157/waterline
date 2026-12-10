@@ -32,6 +32,7 @@ struct Journal: Codable {
             pendingHealthDeletes = pending
         }
     }
+    var freeDrinkUsed:Bool?
     var setup = false
     var scanHint: ScanHint?
 }
@@ -39,6 +40,13 @@ struct Journal: Codable {
     @Published private(set) var data = Journal()
     @Published var message: String?
     @Published private(set) var healthStatus:String?
+    let membership = Membership()
+    @Published var offerRequested=false
+    var canStartDrink:Bool { membership.active || !(data.freeDrinkUsed ?? (!data.drinks.isEmpty || !data.removed.isEmpty)) }
+    func beginDrink()->Bool {
+        if !canStartDrink {offerRequested=true;return false}
+        return true
+    }
     private let health = HKHealthStore()
     private let water = HKQuantityType(.dietaryWater)
     private let unit = HKUnit.fluidOunceUS()
@@ -71,7 +79,9 @@ struct Journal: Codable {
     func goal(_ ounces:Int){ commit { $0.goal=ounces } }
     @discardableResult func log(_ remaining:Int, scanHint:ScanHint? = nil)->Bool {
         guard remaining >= 0, remaining < data.level else {return false}
-        guard commit({ $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining; $0.scanHint=scanHint }) else {return false}
+        guard beginDrink() else{return false}
+        guard commit({ $0.freeDrinkUsed=true; $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining; $0.scanHint=scanHint }) else {return false}
+        offerRequested = !membership.active
         Task { await flush() }
         return true
     }
@@ -85,7 +95,7 @@ struct Journal: Codable {
     }
     func delete(_ id:UUID){
         guard let drink=data.drinks.first(where:{$0.id==id}) else{return}
-        commit { if drink.fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level+drink.ounces)}
+        commit { $0.freeDrinkUsed=true; if drink.fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level+drink.ounces)}
             $0.drinks.removeAll{$0.id==id}; $0.recordDeletion(id) }
         Task { await flush() }
     }
