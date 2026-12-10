@@ -34,7 +34,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER")
           archive="$RUNNER_TEMP/Waterline.xcarchive"
-          xcodebuild -project Waterline.xcodeproj -scheme Waterline -configuration Release -destination 'generic/platform=iOS' -archivePath "$archive" DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" "${auth[@]}" archive
+          archive_signing=("${auth[@]}")
           options="$RUNNER_TEMP/export.plist"
           /usr/bin/plutil -create xml1 "$options"
           /usr/bin/plutil -insert method -string app-store-connect "$options"
@@ -61,8 +61,10 @@ jobs:
             cp "$signing/profile.mobileprovision" "$profiles/$uuid.mobileprovision"
             plutil -insert signingStyle -string manual "$options"
             fingerprint="$(python3 -c 'import hashlib, plistlib, sys; print(hashlib.sha1(plistlib.loads(open(sys.argv[1], "rb").read())["DeveloperCertificates"][0]).hexdigest().upper())' "$signing/profile.plist")"
+            archive_signing=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$fingerprint" PROVISIONING_PROFILE_SPECIFIER="$uuid")
             plutil -insert signingCertificate -string "$fingerprint" "$options"
             /usr/libexec/PlistBuddy -c 'Add :provisioningProfiles dict' "$options"
             /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:com.epioneer.waterline string $uuid" "$options"
           fi
+          xcodebuild -project Waterline.xcodeproj -scheme Waterline -configuration Release -destination 'generic/platform=iOS' -archivePath "$archive" DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" "${archive_signing[@]}" archive
           xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$RUNNER_TEMP/export" "${auth[@]}"
