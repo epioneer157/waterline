@@ -9,32 +9,119 @@ private final class BottlePreview: UIView {
 }
 
 struct Camera: View {
+    @EnvironmentObject var store: Store
+    @AppStorage("automaticDetection") private var automatic = true
+    @AppStorage("automaticSave") private var autoSave = false
+    @AppStorage("bottleReference") private var reference = Data()
+    @Environment(\.scenePhase) private var phase
+    @State private var finished = false
+    @State private var paused = false
+    @State private var candidate: Int?
+    let calibrating: Bool
+    let saved: (Drink) -> Void
     let finish: (UIImage?) -> Void
     @StateObject private var capture = BottleCapture()
 
     var body: some View {
         ZStack(alignment: .bottom) {
             LiveBottlePreview(session: capture.session).ignoresSafeArea()
+            if automatic && capture.ready && capture.problem == nil {
+                if let reading = capture.reading {
+                    GeometryReader { proxy in
+                        let size = proxy.size
+                        let scale = max(size.width/reading.size.width, size.height/reading.size.height)
+                        Path { path in
+                            for (i, p) in reading.outline.enumerated() {
+                                let point = CGPoint(x: size.width/2 + (p.x-reading.size.width/2)*scale,
+                                                    y: size.height/2 + (p.y-reading.size.height/2)*scale)
+                                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                            }
+                            path.closeSubpath()
+                        }
+                        .stroke(locked ? Color.green : Color.white, lineWidth: 2)
+                        .shadow(color: locked ? .green : .white, radius: 6)
+                    }.ignoresSafeArea().allowsHitTesting(false)
+                }
+                VStack(spacing: 12) {
+                    Text(instruction).font(.headline).multilineTextAlignment(.center)
+                    if calibrating {
+                        Button("Remember full bottle") {
+                            guard let reading = capture.reading, locked else { return }
+                            if let data = try? JSONEncoder().encode(reading.profile) {
+                                reference = data
+                                finished = true
+                                finish(nil)
+                            }
+                        }.yellowSave().disabled(!locked)
+                    } else if let amount = candidate {
+                        Button("Save \(store.data.level-amount) fl oz") { save(amount) }.yellowSave()
+                        Button("Scan again") { candidate = nil; paused = true }
+                    }
+                }.padding().background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.horizontal).padding(.bottom, 106)
+            }
             if let problem = capture.problem {
                 Text(problem).multilineTextAlignment(.center).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             ZStack {
-                Button { capture.takePhoto(finish) } label: {
+                Button { paused = true; capture.takePhoto(finish) } label: {
                     Circle().fill(.white).padding(5)
                         .overlay(Circle().stroke(.white, lineWidth: 3))
                         .frame(width: 72, height: 72)
                 }.accessibilityLabel("Take bottle photo").disabled(!capture.ready)
-                    .opacity(capture.ready ? 1 : 0.45)
+                    .opacity(calibrating ? 0 : (capture.ready ? 1 : 0.45)).allowsHitTesting(!calibrating).accessibilityHidden(calibrating)
                 HStack {
-                    Button("Cancel") { finish(nil) }
+                    Button("Cancel") { finished = true; finish(nil) }
                         .padding(12).background(.black.opacity(0.65), in: Capsule())
                     Spacer()
+                    if automatic && !calibrating { Button("Manual") { paused = true; capture.takePhoto(finish) }.padding(10).background(.black.opacity(0.65), in: Capsule()).disabled(!capture.ready) }
                 }
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.foregroundStyle(.white).background(.black).statusBarHidden()
-        .task { await capture.start() }
-        .onDisappear { capture.stop() }
+        .task {
+            if automatic {
+                let ref = try? JSONDecoder().decode(BottleReference.self, from: reference)
+                capture.configure(capacity: store.data.capacity, reference: calibrating ? nil : ref)
+            }
+            await capture.start()
+        }
+        .onReceive(capture.$reading) { reading in
+            guard !finished, !calibrating, capture.ready, candidate == nil, phase == .active,
+                  let reading, reading.stable >= 4, let amount = reading.remaining,
+                  amount < store.data.level else { return }
+            if autoSave && !paused && reading.strong && amount > 0 && store.data.level-amount >= 2 {
+                save(amount)
+            } else {
+                candidate = amount
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+        .onDisappear { finished = true; capture.stop() }
+    }
+
+    private var locked: Bool {
+        guard let r = capture.reading, r.stable >= 4 else { return false }
+        return calibrating || r.remaining != nil
+    }
+
+    private var instruction: String {
+        if calibrating { return locked ? "Fill to the shoulder and confirm." : "Center the full bottle upright. Hold still." }
+        if let candidate { return "About \(candidate) fl oz remaining" }
+        guard let r = capture.reading else { return "Center one clear bottle upright. Include the cap and base." }
+        guard let amount = r.remaining else { return "Try a plainer background or tap the shutter to adjust manually." }
+        if amount >= store.data.level { return "No drop detected. If you refilled, tap Cancel and then Refill." }
+        return "Hold still…"
+    }
+
+    private func save(_ amount: Int) {
+        guard !finished else { return }
+        finished = true
+        if store.log(amount), let drink = store.data.drinks.last {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            saved(drink)
+        }
+        finish(nil)
     }
 }
 
@@ -50,6 +137,13 @@ private struct LiveBottlePreview: UIViewRepresentable {
 }
 
 private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    @Published var reading: BottleReading?
+    private var analyzer: BottleAnalyzer?
+    func configure(capacity: Int, reference: BottleReference?) {
+        analyzer = BottleAnalyzer(capacity: capacity, reference: reference) { [weak self] frame in
+            self?.reading = frame
+        }
+    }
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "waterline.capture")
     private let output = AVCapturePhotoOutput()
@@ -66,7 +160,7 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
         }
         queue.async { [self] in
             session.beginConfiguration()
-            session.sessionPreset = .photo
+            session.sessionPreset = analyzer == nil ? .photo : .hd1280x720
             guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
                   let input = try? AVCaptureDeviceInput(device: device),
                   session.canAddInput(input), session.canAddOutput(output) else {
@@ -76,6 +170,12 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
             }
             session.addInput(input)
             session.addOutput(output)
+            if let video = analyzer?.video, session.canAddOutput(video) {
+                session.addOutput(video)
+                if let connection = video.connection(with: .video), connection.isVideoRotationAngleSupported(0) {
+                    connection.videoRotationAngle = 0
+                }
+            }
             session.commitConfiguration()
             session.startRunning()
             DispatchQueue.main.async { self.ready = true }
