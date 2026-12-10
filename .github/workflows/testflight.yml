@@ -1,7 +1,7 @@
 name: Waterline TestFlight
 on:
   push:
-    branches: [main]
+    branches: [automatic-scanning]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,7 +16,58 @@ jobs:
           xcodegen generate
       - name: Compile simulator app
         run: xcodebuild -project Waterline.xcodeproj -scheme Waterline -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-      - name: Archive and upload to TestFlight
+      - name: Test volume and peak selection
+        run: |
+          sed -n '/^enum BottleMath {/,/^}/p' Waterline/BottleAnalyzer.swift > "$RUNNER_TEMP/check.swift"
+          sed -n '/^enum BottleBoundary {/,/^}/p' Waterline/BottleAnalyzer.swift >> "$RUNNER_TEMP/check.swift"
+          cat >> "$RUNNER_TEMP/check.swift" <<'SWIFT'
+          let w = 288, h = 512
+          let empty = Array(repeating: UInt8(0), count: w*h)
+          var mask = empty, light = empty
+          for y in 65...445 {
+              for x in 90...198 { light[y*w+x] = 160 }
+              if (215...233).contains(y) { continue }
+              for x in 94...194 { mask[y*w+x] = 100 }
+              if y == 300 { mask[y*w+256] = 255 }
+          }
+          func fit(_ m: [UInt8]) -> BottleBoundary.Shape? {
+              BottleBoundary.fit(m, light: light, w: w, h: h)
+          }
+          let bottle = fit(mask)!
+          precondition(bottle.top == 65 && bottle.bottom == 445)
+          for y in 75...435 {
+              precondition(abs(bottle.left[y]-90) <= 2 && abs(bottle.right[y]-198) <= 2)
+          }
+          precondition(fit(empty) == nil)
+          var side = empty
+          for y in 60...430 {
+              for x in 5...70 { side[y*w+x] = 255 }
+          }
+          precondition(fit(side) == nil)
+          for y in 160...310 {
+              for x in 0..<w { mask[y*w+x] = 0 }
+          }
+          precondition(fit(mask) == nil)
+          print("Boundary tests passed")
+          let cylinder = Array(repeating: 1.0, count: 100)
+          func ounces(_ i: Int) -> Int {
+              BottleMath.ounces(cylinder, full: 7, surface: i, capacity: 24)
+          }
+          precondition(ounces(7) == 24 && ounces(52) == 12 && ounces(97) == 0)
+          for i in 8...97 { precondition(ounces(i) <= ounces(i-1)) }
+          var edges = Array(repeating: 0.0, count: 100)
+          precondition(BottleMath.peak(edges) == nil)
+          edges[42] = 30
+          precondition(BottleMath.peak(edges)?.0 == 42 && BottleMath.peak(edges)?.1 == true)
+          edges[76] = 29
+          precondition(BottleMath.peak(edges) == nil)
+          edges[76] = 23
+          precondition(BottleMath.peak(edges)?.1 == false)
+          print("scanner tests passed")
+          SWIFT
+          swift "$RUNNER_TEMP/check.swift"
+      - if: github.ref == 'refs/heads/automatic-scanning' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Internal scanner build'))
+        name: Archive and upload to TestFlight
         env:
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER: ${{ secrets.ASC_ISSUER_ID }}
@@ -38,6 +89,8 @@ jobs:
           options="$RUNNER_TEMP/export.plist"
           /usr/bin/plutil -create xml1 "$options"
           /usr/bin/plutil -insert method -string app-store-connect "$options"
+          /usr/bin/plutil -insert testFlightInternalTestingOnly -bool YES "$options"
+          /usr/bin/plutil -insert manageAppVersionAndBuildNumber -bool NO "$options"
           /usr/bin/plutil -insert destination -string upload "$options"
           /usr/bin/plutil -insert teamID -string "$TEAM" "$options"
           if [[ -n "$DIST_P12" || -n "$APP_PROFILE" ]]; then
@@ -68,3 +121,34 @@ jobs:
           fi
           xcodebuild -project Waterline.xcodeproj -scheme Waterline -configuration Release -destination 'generic/platform=iOS' -archivePath "$archive" DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" "${archive_signing[@]}" archive
           xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$RUNNER_TEMP/export" "${auth[@]}"
+
+          ruby -ropenssl -rbase64 -rjson -rnet/http - "$key" <<'RUBY'
+          key = OpenSSL::PKey.read(File.read(ARGV.first))
+          enc = ->(x) { Base64.urlsafe_encode64(x, padding: false) }
+          now = Time.now.to_i
+          data = [ {alg: 'ES256', kid: ENV.fetch('KEY_ID'), typ: 'JWT'}, {iss: ENV.fetch('ISSUER'), iat: now, exp: now+1000, aud: 'appstoreconnect-v1'} ].map { |x| enc.call(JSON.generate(x)) }.join('.')
+          sig = OpenSSL::ASN1.decode(key.sign('SHA256', data)).value.map { |n| n.value.to_s(2).rjust(32, "\x00") }.join
+          headers = {'Authorization' => 'Bearer ' + data + '.' + enc.call(sig)}
+          get = lambda do |path, filters|
+            u = URI('https://api.appstoreconnect.apple.com/v1/' + path)
+            u.query = URI.encode_www_form(filters)
+            r = Net::HTTP.get_response(u, headers)
+            abort("Status check failed HTTP " + r.code) unless r.code == '200'
+            JSON.parse(r.body).fetch('data')
+          end
+          app = get.call('apps', {'filter[bundleId]' => 'com.epioneer.waterline'}).first.fetch('id')
+          40.times do
+            b = get.call('builds', {'filter[app]' => app, 'filter[version]' => ENV.fetch('GITHUB_RUN_NUMBER')}).first
+            if b
+              state = b['attributes']['processingState']
+              puts "Apple build status #{state}"
+              abort(state) if %w[INVALID FAILED].include?(state)
+              if state == 'VALID'
+                detail = get.call("builds/#{b['id']}/buildBetaDetail", {})
+                puts "Internal state #{detail['attributes']['internalBuildState']}"
+                break
+              end
+            end
+            sleep 15
+          end
+          RUBY
