@@ -1,0 +1,11 @@
+name: Check Waterline review screens
+on:
+  push:
+    branches: [review-simulator-check]
+jobs:
+  compile:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - run: xcodebuild -quiet -project Waterline.xcodeproj -scheme Waterline -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
