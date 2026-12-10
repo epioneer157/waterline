@@ -2,12 +2,15 @@ import AVFoundation
 import Vision
 import CoreImage
 import SwiftUI
+import QuartzCore
 
 struct BottleReference: Codable {
     let capacity: Int
     let aspect: Double
     let widths: [Double]
     let edges: [Double]
+    var emptyEdges: [Double]? = nil
+    var halfReading: Int? = nil
     let full: Int
 }
 
@@ -21,6 +24,10 @@ struct BottleReading {
     let tracked: Int
     let suggestion: Int?
     let stable: Int
+    let mode: String
+    let contrast: Int
+    var milliseconds = 0
+    var fps = 0
 }
 
 enum BottleMath {
@@ -200,11 +207,17 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var lastSeen = -Double.infinity
     private var missed = false
     private var previous: BottleReading?
+    private var tracker: VNTrackObjectRequest?
+    private var sequence = VNSequenceRequestHandler()
+    private var acquired = -Double.infinity
+    private var refreshed = -Double.infinity
+    private let level: Int
     private let capacity: Int
     private let reference: BottleReference?
     private let receive: (BottleReading?) -> Void
 
-    init(capacity: Int, reference: BottleReference?, receive: @escaping (BottleReading?) -> Void) {
+    init(capacity: Int, level: Int, reference: BottleReference?, receive: @escaping (BottleReading?) -> Void) {
+        self.level = level
         self.capacity = capacity
         self.reference = reference
         self.receive = receive
@@ -215,13 +228,18 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
-        guard time - last > 0.14, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if time - lastSeen > 0.85 { previous = nil; samples.removeAll() }
+        guard time - last > 0.085, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if time - lastSeen > 0.85 { previous = nil; tracker = nil; samples.removeAll() }
+        let interval = time - last
         last = time
-        let result = autoreleasepool { try? analyze(CIImage(cvPixelBuffer: buffer).oriented(.right)) }
+        let start = CACurrentMediaTime()
+        var result = autoreleasepool { try? analyze(CIImage(cvPixelBuffer: buffer).oriented(.right)) }
+        result?.milliseconds = Int((CACurrentMediaTime()-start)*1000)
+        result?.fps = Int((1 / interval).rounded())
         missed = result == nil
         if let result { previous = result; lastSeen = time }
-        DispatchQueue.main.async { self.receive(result) }
+        let frame = result
+        DispatchQueue.main.async { self.receive(frame) }
     }
 
     private func analyze(_ source: CIImage) throws -> BottleReading? {
@@ -259,7 +277,31 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             return shapes.max { $0.score < $1.score }
         }
         let walls = BottleBoundary.walls(light, w: w, h: h)
-        var shape = try? locate(image)
+        // Validate motion against freshly measured walls. Only a fresh
+        // segmentation can establish or renew a tracking session.
+        var followed = false
+        if let tracker, let walls, last-refreshed < 0.60, !missed,
+           let prior = previous, prior.tracked >= 2, !prior.strong,
+           let old = tracker.inputObservation as? VNDetectedObjectObservation {
+            try? sequence.perform([tracker], on: image)
+            if let obs = tracker.results?.first as? VNDetectedObjectObservation,
+               obs.confidence >= 0.65 {
+                let box = obs.boundingBox
+                let mid = (walls.top+walls.bottom)/2
+                let width = CGFloat(w), height = CGFloat(h)
+                let dx = abs(box.midX-old.boundingBox.midX)*width
+                let dy = abs(box.midY-old.boundingBox.midY)*height
+                if dx < 14 && dy < 14 &&
+                    abs(box.minX*width-CGFloat(walls.left[mid])) < 10 &&
+                    abs(box.maxX*width-CGFloat(walls.right[mid])) < 10 &&
+                    abs((1-box.maxY)*height-CGFloat(walls.top)) < 12 &&
+                    abs((1-box.minY)*height-CGFloat(walls.bottom)) < 12 {
+                    tracker.inputObservation = obs
+                    followed = true
+                }
+            }
+        }
+        var shape = followed ? nil : (try? locate(image))
         if shape == nil && walls == nil {
             let enhanced = image.applyingFilter("CIColorControls", parameters: ["inputContrast": 1.55])
             shape = try? locate(enhanced)
@@ -285,6 +327,19 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let left = shape.left, right = shape.right
         let height = bottom-top, mid = (top+bottom)/2
         let diameter = right[mid]-left[mid]
+        guard diameter > 0, height > 0 else { return nil }
+        if !followed {
+            tracker = nil
+            refreshed = last
+            if bodyOnly && backedByMask {
+                let box = CGRect(x: CGFloat(left[mid])/CGFloat(w), y: 1-CGFloat(bottom)/CGFloat(h),
+                                 width: CGFloat(diameter)/CGFloat(w), height: CGFloat(height)/CGFloat(h))
+                sequence = VNSequenceRequestHandler()
+                let request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: box))
+                request.trackingLevel = .fast
+                tracker = request
+            }
+        }
         let aspect = Double(diameter)/Double(height)
         var widths = [Double](), a = [CGPoint](), b = [CGPoint]()
         var edges = [Double](repeating: 0, count: 100)
@@ -316,15 +371,36 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         } ?? 12)
         let full = ref?.full ?? shoulder
         let profile = BottleReference(capacity: capacity, aspect: aspect, widths: widths, edges: edges, full: full)
+        var originalScores = edges
         var scores = edges
         for i in 0..<100 {
-            if i < full+2 || i > 93 { scores[i] = 0; continue }
+            if i < max(2,full+2) || i > 93 { originalScores[i] = 0; scores[i] = 0; continue }
             if let ref {
-                let fixed = ref.edges[(i-2)...(i+2)].max() ?? 0
+                var fixed = ref.edges[(i-2)...(i+2)].max() ?? 0
+                originalScores[i] = max(0, edges[i]-fixed)
+                if let empty = ref.emptyEdges, empty.count == 100 {
+                    fixed = max(fixed, empty[(i-1)...(i+1)].max() ?? 0)
+                }
                 scores[i] = max(0, edges[i]-fixed)
             }
         }
+        func estimate(_ index: Int) -> Int {
+            let raw = BottleMath.ounces(ref?.widths ?? widths, full: full, surface: index, capacity: capacity)
+            guard let half = ref?.halfReading, half > 0, half < capacity else { return raw }
+            let ratio = raw <= half ? Double(raw)/Double(half) : 1 + Double(raw-half)/Double(capacity-half)
+            return Int((Double(capacity)*ratio/2).rounded())
+        }
         var peak = BottleMath.peak(scores)
+        // Resolve ambiguous reflections only for a user-reviewed estimate.
+        if peak == nil, level < capacity {
+            var ranked = scores
+            for i in ranked.indices where ranked[i] > 0 && estimate(i) > level {
+                ranked[i] *= 0.7
+            }
+            if let best = BottleMath.peak(ranked), estimate(best.0) < level {
+                peak = (best.0, false)
+            }
+        }
         // Two similarly prominent transitions may be the front and back
         // of the water surface. Only suggest their midpoint for review.
         if peak == nil, bodyOnly, let first = scores.indices.max(by: { scores[$0] < scores[$1] }),
@@ -335,8 +411,11 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 peak = ((first+second)/2, false)
             }
         }
-        let remaining = peak.map { BottleMath.ounces(ref?.widths ?? widths, full: full, surface: $0.0, capacity: capacity) }
-        let strong = peak?.1 == true && matches && backedByMask
+        let remaining = peak.map { estimate($0.0) }
+        let baseline = BottleMath.peak(originalScores)
+        let strong = peak?.1 == true && matches && backedByMask &&
+            baseline?.1 == true && baseline?.0 == peak?.0 &&
+            remaining == peak.map({ BottleMath.ounces(ref?.widths ?? widths, full: full, surface: $0.0, capacity: capacity) })
         var stable = 1, tracked = 1
         var outline = a + Array(b.reversed())
         if let prior = previous, abs(prior.profile.aspect-aspect) < 0.065,
@@ -346,17 +425,23 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             for i in outline.indices {
                 let old = prior.outline[i], new = outline[i]
                 let delta = max(abs(new.x-old.x), abs(new.y-old.y))
-                let weight: CGFloat = delta < 1.5 ? 0 : (delta < 7 ? 0.24 : 0.68)
+                let weight: CGFloat = delta < 2 ? 0 : (delta < 7 ? 0.20 : 0.65)
                 outline[i] = CGPoint(x: old.x+(new.x-old.x)*weight, y: old.y+(new.y-old.y)*weight)
             }
             if !missed && abs(prior.profile.aspect-aspect) < 0.04 && prior.remaining == remaining && prior.strong == strong {
                 stable = prior.stable+1
             }
-        } else { samples.removeAll() }
+        } else { samples.removeAll(); acquired = last }
         samples.removeAll { last-$0.time > 1.3 }
         if let remaining { samples.append((last, remaining)) }
-        let suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.suffix(3).map { $0.amount }, capacity: capacity)
+        var suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.suffix(3).map { $0.amount }, capacity: capacity)
+        if suggestion == nil, last-acquired >= 1.5, let remaining, remaining < level {
+            let group = samples.suffix(7).map { $0.amount }.filter { abs($0-remaining) <= 2 && $0 < level }.sorted()
+            if group.count >= 3 && group.count * 2 > min(7, samples.count) {
+                suggestion = group[group.count/2]
+            }
+        }
         return BottleReading(outline: outline, size: CGSize(width: w, height: h),
-                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable)
+                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable, mode: followed ? "Tracking" : (backedByMask ? "Vision" : "Walls"), contrast: Int(scores.max() ?? 0))
     }
 }
