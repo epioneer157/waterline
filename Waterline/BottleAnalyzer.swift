@@ -18,6 +18,7 @@ struct BottleReading {
     let remaining: Int?
     let strong: Bool
     let matches: Bool
+    let tracked: Int
     let stable: Int
 }
 
@@ -37,6 +38,90 @@ enum BottleMath {
         let other = scores.indices.filter { abs($0-i) > 5 }.map { scores[$0] }.max() ?? 0
         guard scores[i] > other * 1.12 else { return nil }
         return (i, scores[i] > 19 && scores[i] > other * 1.65)
+    }
+}
+
+enum BottleBoundary {
+    struct Shape {
+        let top: Int
+        let bottom: Int
+        var left: [Int]
+        var right: [Int]
+        let score: Double
+    }
+
+    static func median(_ values: [Int]) -> Int { values.sorted()[values.count/2] }
+
+    // Arrays use top-down coordinates. Fit a body from many rows before
+    // deciding which gaps, stray pixels and foreground objects to discard.
+    static func fit(_ mask: [UInt8], light: [UInt8], w: Int, h: Int) -> Shape? {
+        var left = [Int](repeating: w, count: h)
+        var right = [Int](repeating: -1, count: h)
+        for y in 0..<h {
+            let row = y*w
+            for x in 0..<w where mask[row+x] >= 80 {
+                left[y] = min(left[y], x)
+                right[y] = x
+            }
+        }
+        let rows = (0..<h).filter { right[$0]-left[$0] > 10 }
+        guard rows.count > h/4 else { return nil }
+        let core = rows.filter { y in
+            (max(0,y-5)...min(h-1,y+5)).filter { right[$0]-left[$0] > 10 }.count >= 6
+        }
+        guard let top = core.first, let bottom = core.last, top >= 4, bottom < h-4 else { return nil }
+        let height = bottom-top
+        guard height >= h/3, core.count*4 >= height*3 else { return nil }
+        let body = core.filter { (top+height/4...bottom-height/10).contains($0) }
+        guard !body.isEmpty else { return nil }
+        let l = median(body.map { left[$0] }), r = median(body.map { right[$0] })
+        let d = r-l
+        guard d >= 34, l > 3, r < w-4, abs(l+r-w) < w/2,
+              (0.13...0.72).contains(Double(d)/Double(height)) else { return nil }
+        let good = core.filter { y in
+            guard left[y] > 2, right[y] < w-3, abs(left[y]+right[y]-l-r) < d/2 else { return false }
+            if y < top+height/4 || y > bottom-height/10 { return right[y]-left[y] < d*3/2 }
+            return abs(left[y]-l) < d/3 && abs(right[y]-r) < d/3
+        }
+        guard let start = good.first, let end = good.last, start-top < 9, bottom-end < 9,
+              good.count*4 >= height*3 else { return nil }
+        for (a,b) in zip(good,good.dropFirst()) where b-a > 1 {
+            guard b-a <= height/7 else { return nil }
+            for y in (a+1)..<b {
+                left[y] = left[a]+(left[b]-left[a])*(y-a)/(b-a)
+                right[y] = right[a]+(right[b]-right[a])*(y-a)/(b-a)
+            }
+        }
+        // Refine each side against vertical contrast in the camera image.
+        // Require support across neighboring rows to avoid snapping to a label.
+        func refine(_ boundary: [Int]) -> [Int] {
+            var out = boundary
+            for y in start...end {
+                let band = max(start,y-3)...min(end,y+3)
+                let x = median(Array(boundary[band]))
+                let reach = min(10,d/9)
+                var best = 8, position = x
+                for k in max(3,x-reach)...min(w-4,x+reach) {
+                    var sum = 0
+                    for row in band {
+                        let p = row*w+k
+                        sum += abs(Int(light[p-2])-Int(light[p+2]))
+                    }
+                    let value = sum/band.count - abs(k-x)*2
+                    if value > best { best = value; position = k }
+                }
+                out[y] = position
+            }
+            var smooth = out
+            for y in start...end {
+                smooth[y] = median(Array(out[max(start,y-2)...min(end,y+2)]))
+            }
+            return smooth
+        }
+        let a = refine(left), b = refine(right)
+        guard (start...end).allSatisfy({ b[$0]-a[$0] >= 6 }) else { return nil }
+        let score = Double(good.count)/Double(h) - Double(abs(l+r-w))/Double(w)*0.55
+        return Shape(top: start, bottom: end, left: a, right: b, score: score)
     }
 }
 
@@ -73,11 +158,6 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let scale = 512 / source.extent.height
         let image = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let w = Int(image.extent.width), h = 512
-        let request = VNGenerateForegroundInstanceMaskRequest()
-        let handler = VNImageRequestHandler(ciImage: image, options: [:])
-        try handler.perform([request])
-        guard let mask = request.results?.first, mask.allInstances.count == 1 else { return nil }
-        let pixels = try mask.generateScaledMaskForImage(forInstances: mask.allInstances, from: handler)
         func gray(_ input: CIImage) -> [UInt8] {
             var data = [UInt8](repeating: 0, count: w*h)
             data.withUnsafeMutableBytes { bytes in
@@ -85,39 +165,45 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                                bounds: CGRect(x: 0, y: 0, width: w, height: h),
                                format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
             }
-            return data
-        }
-        let alpha = gray(CIImage(cvPixelBuffer: pixels))
-        let light = gray(image)
-        // CI bitmap rows run from bottom to top.
-        func offset(_ y: Int) -> Int { (h-1-y)*w }
-        var left = [Int](repeating: w, count: h)
-        var right = [Int](repeating: -1, count: h)
-        for y in 0..<h {
-            let row = offset(y)
-            for x in 0..<w where alpha[row+x] > 128 {
-                left[y] = min(left[y], x)
-                right[y] = x
+            var upright = data
+            for y in 0..<h {
+                let src = (h-1-y)*w
+                upright.replaceSubrange(y*w..<(y+1)*w, with: data[src..<(src+w)])
             }
+            return upright
         }
-        let rows = (0..<h).filter { right[$0]-left[$0] > 12 }
-        guard let top = rows.first, let bottom = rows.last, top > 5, bottom < h-6,
-              bottom-top > 210, rows.count == bottom-top+1 else { return nil }
-        let height = bottom-top
-        let mid = (top+bottom)/2
+        let light = gray(image)
+        func offset(_ y: Int) -> Int { y*w }
+        func locate(_ frame: CIImage) throws -> BottleBoundary.Shape? {
+            let request = VNGenerateForegroundInstanceMaskRequest()
+            let handler = VNImageRequestHandler(ciImage: frame, options: [:])
+            try handler.perform([request])
+            guard let result = request.results?.first else { return nil }
+            var shapes: [BottleBoundary.Shape] = []
+            for id in result.allInstances.prefix(6) {
+                guard let pixels = try? result.generateScaledMaskForImage(forInstances: IndexSet(integer: id), from: handler) else { continue }
+                if let shape = BottleBoundary.fit(gray(CIImage(cvPixelBuffer: pixels)), light: light, w: w, h: h) {
+                    shapes.append(shape)
+                }
+            }
+            return shapes.max { $0.score < $1.score }
+        }
+        var shape = try locate(image)
+        if shape == nil {
+            let enhanced = image.applyingFilter("CIColorControls", parameters: ["inputContrast": 1.55])
+            shape = try locate(enhanced)
+        }
+        guard let shape else { return nil }
+        let top = shape.top, bottom = shape.bottom
+        let left = shape.left, right = shape.right
+        let height = bottom-top, mid = (top+bottom)/2
         let diameter = right[mid]-left[mid]
         let aspect = Double(diameter)/Double(height)
-        guard (0.16...0.65).contains(aspect), abs(left[mid]+right[mid]-w) < w/3 else { return nil }
         var widths = [Double](), a = [CGPoint](), b = [CGPoint]()
         var edges = [Double](repeating: 0, count: 100)
         for i in 0..<100 {
             let y = top + i*height/100
             let l = left[y], r = right[y], d = r-l
-            guard l > 3, r < w-4 else { return nil }
-            if (25...90).contains(i) {
-                guard abs(l+r-left[mid]-right[mid]) < diameter/4,
-                      abs(d-diameter) < diameter/3 else { return nil }
-            }
             widths.append(Double(d)/Double(diameter))
             a.append(CGPoint(x: l, y: y))
             b.append(CGPoint(x: r, y: y))
@@ -152,13 +238,19 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let peak = BottleMath.peak(scores)
         let remaining = peak.map { BottleMath.ounces(ref?.widths ?? widths, full: full, surface: $0.0, capacity: capacity) }
         let strong = peak?.1 == true && matches
-        var stable = 1
-        if let prior = previous, prior.remaining == remaining, prior.strong == strong,
-           abs(prior.profile.aspect-aspect) < 0.02,
-           abs(prior.outline[50].x-a[50].x) < 12, abs(prior.outline[50].y-a[50].y) < 12 {
-            stable = prior.stable+1
+        var stable = 1, tracked = 1
+        var outline = a + Array(b.reversed())
+        if let prior = previous, abs(prior.profile.aspect-aspect) < 0.04,
+           abs(prior.outline[50].x-a[50].x) < 16, abs(prior.outline[50].y-a[50].y) < 16,
+           abs(prior.outline[0].y-a[0].y) < 18, abs(prior.outline[99].y-a[99].y) < 18 {
+            tracked = prior.tracked+1
+            for i in outline.indices {
+                let old = prior.outline[i], new = outline[i]
+                outline[i] = CGPoint(x: old.x*0.35 + new.x*0.65, y: old.y*0.35 + new.y*0.65)
+            }
+            if prior.remaining == remaining && prior.strong == strong { stable = prior.stable+1 }
         }
-        return BottleReading(outline: a + Array(b.reversed()), size: CGSize(width: w, height: h),
-                             profile: profile, remaining: remaining, strong: strong, matches: matches, stable: stable)
+        return BottleReading(outline: outline, size: CGSize(width: w, height: h),
+                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, stable: stable)
     }
 }
