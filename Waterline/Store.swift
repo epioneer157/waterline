@@ -42,7 +42,7 @@ struct Journal: Codable {
     @Published private(set) var healthStatus:String?
     let membership = Membership()
     @Published var offerRequested=false
-    var canStartDrink:Bool { membership.active || !(data.freeDrinkUsed ?? (!data.drinks.isEmpty || !data.removed.isEmpty)) }
+    var canStartDrink:Bool { membership.active || data.freeDrinkUsed != true }
     func beginDrink()->Bool {
         if !canStartDrink {offerRequested=true;return false}
         return true
@@ -94,7 +94,7 @@ struct Journal: Codable {
     }
     func delete(_ id:UUID){
         guard let drink=data.drinks.first(where:{$0.id==id}) else{return}
-        commit { $0.freeDrinkUsed=true; if drink.fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level+drink.ounces)}
+        commit { if drink.fill==$0.fill { $0.scanHint=nil;$0.level=min($0.capacity,$0.level+drink.ounces)}
             $0.drinks.removeAll{$0.id==id}; $0.recordDeletion(id) }
         Task { await flush() }
     }

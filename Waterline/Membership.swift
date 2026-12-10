@@ -27,17 +27,21 @@ import StoreKit
 }
 
 struct MembershipOffer:View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var membership:Membership
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
             SubscriptionStoreView(productIDs:[Membership.productID]) {
                 VStack(spacing:12){
-                    Image(systemName:"drop.fill").font(.largeTitle).foregroundStyle(teal)
+                    TimelineView(.animation(minimumInterval:1.0/30,paused:reduceMotion)){tick in
+                        let level=reduceMotion ? 0.62 : 0.58+0.24*sin(tick.date.timeIntervalSinceReferenceDate*1.25)
+                        Bottle(fraction:level,editing:true).frame(width:94,height:155)
+                    }.accessibilityHidden(true)
                     Text("Keep logging with Waterline").font(.title2.bold())
                     Text("Track drinks with a photo or your bottle’s waterline, and follow your daily progress.")
                         .multilineTextAlignment(.center)
-                }.padding()
+                }.padding().frame(maxWidth:.infinity).background(aqua,in:RoundedRectangle(cornerRadius:22))
             }
             .subscriptionStoreButtonLabel(.multiline)
             .storeButton(.visible,for:.restorePurchases)
@@ -53,7 +57,7 @@ struct MembershipOffer:View {
                 }
             }
             .onChange(of:membership.active){ _,active in if active {dismiss()} }
-            .toolbar {ToolbarItem(placement:.topBarTrailing){Button("Not now"){dismiss()}}}
+            .storeButton(.visible,for:.cancellation)
         }
     }
 }
