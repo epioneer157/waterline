@@ -1,0 +1,14 @@
+name: Verify free drink and capture subscription review screen
+on:
+  push:
+    branches: [subscription-review-capture]
+jobs:
+  verify:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash review.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: subscription-review
+          path: shots/
