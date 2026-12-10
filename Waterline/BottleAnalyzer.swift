@@ -28,17 +28,22 @@ struct BottleReading {
     let contrast: Int
     var milliseconds = 0
     var fps = 0
+    var generation = 0
 }
 
 enum BottleMath {
-    // A preview can tolerate rounding noise. Require support for the newest
-    // estimate and never average two distinct candidate surfaces.
+    // Require a compact majority around a measured median, including
+    // the latest sample. Never average two competing water surfaces.
     static func suggestion(_ recent: [Int], capacity: Int) -> Int? {
-        guard let latest = recent.last else { return nil }
-        let tolerance = min(3, max(1, capacity/25))
-        let group = recent.filter { abs($0-latest) <= tolerance }.sorted()
-        guard group.count >= 2, group.count*2 > recent.count else { return nil }
-        return Int((Double(group.reduce(0,+))/Double(group.count)).rounded())
+        let frames = Array(recent.suffix(7))
+        guard frames.count >= 5, let newest = frames.last else { return nil }
+        let sorted = frames.sorted()
+        let center = sorted[sorted.count/2]
+        let tolerance = min(2, max(1, capacity/48))
+        guard abs(newest-center) <= tolerance,
+              frames.filter({ abs($0-center) <= tolerance }).count * 4 >= 3 * frames.count,
+              frames.filter({ $0 == center }).count >= 2 else { return nil }
+        return center
     }
 
     // Integrate horizontal slices, assuming a circular cross section.
@@ -209,7 +214,17 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var previous: BottleReading?
     private var tracker: VNTrackObjectRequest?
     private var sequence = VNSequenceRequestHandler()
-    private var acquired = -Double.infinity
+    private var generation = 0
+    func restart(_ token: Int) {
+        worker.async { [weak self] in
+            guard let self else { return }
+            self.generation = token
+            self.previous = nil
+            self.tracker = nil
+            self.samples.removeAll()
+            self.missed = true
+        }
+    }
     private var refreshed = -Double.infinity
     private let level: Int
     private let capacity: Int
@@ -234,6 +249,7 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         last = time
         let start = CACurrentMediaTime()
         var result = autoreleasepool { try? analyze(CIImage(cvPixelBuffer: buffer).oriented(.right)) }
+        result?.generation = generation
         result?.milliseconds = Int((CACurrentMediaTime()-start)*1000)
         result?.fps = Int((1 / interval).rounded())
         missed = result == nil
@@ -431,16 +447,21 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             if !missed && abs(prior.profile.aspect-aspect) < 0.04 && prior.remaining == remaining && prior.strong == strong {
                 stable = prior.stable+1
             }
-        } else { samples.removeAll(); acquired = last }
-        samples.removeAll { last-$0.time > 1.3 }
-        if let remaining { samples.append((last, remaining)) }
-        var suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.suffix(3).map { $0.amount }, capacity: capacity)
-        if suggestion == nil, last-acquired >= 1.5, let remaining, remaining < level {
-            let group = samples.suffix(7).map { $0.amount }.filter { abs($0-remaining) <= 2 && $0 < level }.sorted()
-            if group.count >= 3 && group.count * 2 > min(7, samples.count) {
-                suggestion = group[group.count/2]
-            }
+        } else {
+            // Keep independent measurement evidence through small changes
+            // of the detected lid boundary, but discard it on a scene change.
+            if let prior = previous {
+                let shift = abs(prior.outline[50].x-a[50].x)
+                let baseShift = abs(prior.outline[99].y-a[99].y)
+                let oldWidth = prior.outline[149].x-prior.outline[50].x
+                if shift > 20 || baseShift > 24 || abs(oldWidth-CGFloat(diameter)) > 12 {
+                    samples.removeAll()
+                }
+            } else { samples.removeAll() }
         }
+        samples.removeAll { last-$0.time > 1.8 }
+        if let remaining { samples.append((last, remaining)) }
+        let suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.map { $0.amount }, capacity: capacity)
         return BottleReading(outline: outline, size: CGSize(width: w, height: h),
                              profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable, mode: followed ? "Tracking" : (backedByMask ? "Vision" : "Walls"), contrast: Int(scores.max() ?? 0))
     }
