@@ -21,7 +21,7 @@ sub=next((v for v in subs if v["attributes"]["productId"]==pid),None) or create(
 sid=sub["id"]; base="/v1/subscriptions/"+sid; subrel=rel("subscriptions",sid)
 print("Subscription attributes",sub["attributes"])
 if not rows("/v1/subscriptionGroups/"+g["id"]+"/subscriptionGroupLocalizations"):
-    create("subscriptionGroupLocalizations",dict(name="Waterline",locale="en-US"),{"group":group})
+    create("subscriptionGroupLocalizations",dict(name="Waterline",locale="en-US"),{"subscriptionGroup":group})
 if not rows(base+"/subscriptionLocalizations"):
     create("subscriptionLocalizations",dict(name="Waterline Monthly",description="Log drinks by photo or by adjusting your bottle level.",locale="en-US"),{"subscription":subrel})
 points=rows(base+"/pricePoints",**{"filter[territory]":"USA","limit":8000})
