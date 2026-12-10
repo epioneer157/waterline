@@ -49,6 +49,8 @@ struct Home: View {
     @State var panel:Panel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showCamera=false
+    @State private var celebrateAfterCamera=false
+    @State private var celebration:Date?
     @State private var reminderTask:Task<Void,Never>?
     @State var captured:UIImage?
     @State var manual:Int?
@@ -92,21 +94,17 @@ struct Home: View {
                 }
             }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,5).background(card).overlay(alignment:.top){Divider()}
         }.font(.system(size:16)).background(page).foregroundStyle(ink).tint(teal)
-         .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil}) {
+         .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil;if celebrateAfterCamera {celebrateAfterCamera=false;celebration=Date()}}) {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let image=captured {
-                    Color.clear.overlay { GeometryReader { bounds in
-                        Image(uiImage:image).resizable().scaledToFill()
-                            .frame(width:bounds.size.width,height:bounds.size.height).clipped()
-                    }}.ignoresSafeArea().accessibilityHidden(true)
                     ScrollView {
                         PhotoReview(image:image){showCamera=false}
                             .frame(maxWidth:540).frame(maxWidth:.infinity)
                     }
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    .background(card).clipShape(UnevenRoundedRectangle(topLeadingRadius:24,topTrailingRadius:24))
-                    .background(alignment:.bottom){card.frame(height:1).ignoresSafeArea(edges:.bottom)}
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius:24,topTrailingRadius:24))
+                    .background { UnevenRoundedRectangle(topLeadingRadius:24,topTrailingRadius:24).fill(card).ignoresSafeArea(edges:.bottom) }
                     .padding(.top,10)
                     .foregroundStyle(ink).tint(teal)
                     .transition(.move(edge:.bottom)).zIndex(1)
@@ -127,6 +125,13 @@ struct Home: View {
                 }
             }
         }
+        .overlay { if let celebration, !reduceMotion { GoalFireworks(start:celebration).allowsHitTesting(false).accessibilityHidden(true) } }
+        .onChange(of:total(.now)){previous,current in
+            if previous < store.data.goal && current >= store.data.goal && !reduceMotion {
+                if captured != nil {celebrateAfterCamera=true} else {celebration=Date()}
+            }
+        }
+        .task(id:celebration){guard celebration != nil else{return};try? await Task.sleep(for:.seconds(1.6));if !Task.isCancelled {celebration=nil}}
         .onReceive(store.$data){_ in reminderTask?.cancel();reminderTask=Task{await scheduleReminders(store.data)}}
     }
     @ViewBuilder var dialog:some View {
@@ -177,7 +182,7 @@ struct Home: View {
             } else if let value=manual {
                 VStack(alignment:.leading,spacing:12){
                     Text("Log a drink").panelTitle();Text("Drag the yellow line to the water left in your bottle.").foregroundStyle(muted)
-                    Text("\(store.data.level-value) fl oz drunk")
+                    Text("\(store.data.level-value) fl oz drunk").font(.title3.bold()).monospacedDigit()
                     Button("Save drink"){store.log(value);manual=nil}.yellowSave().disabled(value>=store.data.level).opacity(value>=store.data.level ? 0.55 : 1)
                     Button("Cancel"){manual=nil}.buttonStyle(ActionStyle())
                 }.panelCard()
@@ -203,7 +208,7 @@ struct Home: View {
     var settings:some View {VStack(alignment:.leading,spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Settings").panelTitle()
             Toggle("Sync to Apple Health",isOn:Binding(get:{store.data.sync},set:{on in Task{await store.enable(on)}}))
-            Text("Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
+            Text(store.healthStatus ?? "Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
         }.toggleStyle(PrototypeCheckbox()).panelCard()
         ReminderCard(store:store)
         Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle()).padding(21).background(.white,in:RoundedRectangle(cornerRadius:20))
@@ -254,7 +259,7 @@ struct Home: View {
 }
 struct GoalLabel:LabelStyle{
     let met:Bool
-    func makeBody(configuration:Configuration)->some View {HStack{if met {Image(systemName:"checkmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(darkInk,gold)} else {configuration.icon.foregroundStyle(teal)};configuration.title}.font(.system(size:16))}
+    func makeBody(configuration:Configuration)->some View {HStack{if met {Image(systemName:"checkmark.circle.fill").font(.system(size:22,weight:.semibold)).symbolRenderingMode(.palette).foregroundStyle(darkInk,gold)} else {configuration.icon.foregroundStyle(teal)};configuration.title}.font(.system(size:16))}
 }
 struct Bottle:View, Animatable {
     var fraction:CGFloat
@@ -399,6 +404,30 @@ struct ReminderCard:View {
             }
         }else{
             try? await center.add(UNNotificationRequest(identifier:"waterline.\(minute)",content:content,trigger:UNCalendarNotificationTrigger(dateMatching:time,repeats:true)))
+        }
+    }
+}
+
+private struct GoalFireworks:View {
+    let start:Date
+    var body:some View {
+        TimelineView(.animation){tick in
+            Canvas {ctx,size in
+                let elapsed=tick.date.timeIntervalSince(start)
+                let colors:[Color]=[gold,.teal,.orange,.cyan]
+                for burst in 0..<3 {
+                    let t=elapsed-Double(burst)*0.18
+                    guard t>=0 && t<1.15 else {continue}
+                    let cx=size.width*[0.23,0.72,0.49][burst]
+                    let cy=size.height*[0.31,0.25,0.44][burst]
+                    for spark in 0..<22 {
+                        let angle=Double(spark)*2*Double.pi/22+Double(burst)
+                        let radius=(1-exp(-3*t))*Double(50+spark%3*12)
+                        let x=cx+cos(angle)*radius, y=cy+sin(angle)*radius+30*t*t
+                        ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:4,height:4)),with:.color(colors[(spark+burst)%4].opacity(1-t/1.15)))
+                    }
+                }
+            }
         }
     }
 }

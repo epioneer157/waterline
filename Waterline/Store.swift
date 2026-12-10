@@ -27,6 +27,7 @@ struct Journal: Codable {
 @MainActor final class Store: ObservableObject {
     @Published private(set) var data = Journal()
     @Published var message: String?
+    @Published private(set) var healthStatus:String?
     private let health = HKHealthStore()
     private let water = HKQuantityType(.dietaryWater)
     private let unit = HKUnit.fluidOunceUS()
@@ -78,7 +79,7 @@ struct Journal: Codable {
         Task { await flush() }
     }
     func enable(_ on:Bool) async {
-        if !on {commit { $0.sync=false };return}
+        if !on {healthStatus=nil;commit { $0.sync=false };return}
         do {
             guard HKHealthStore.isHealthDataAvailable() else {message="Apple Health is unavailable.";return}
             try await health.requestAuthorization(toShare:[water],read:[])
@@ -88,6 +89,8 @@ struct Journal: Codable {
     }
     func flush() async {
         guard data.sync, !working else{return}
+        guard health.authorizationStatus(for:water) == .sharingAuthorized else {healthStatus="Sync paused. Allow Waterline to write Water in Apple Health.";return}
+        healthStatus=nil
         working=true; defer {working=false}
         do {
             while data.sync {
@@ -103,7 +106,7 @@ struct Journal: Codable {
                     }) else{return}
                 } else {return}
             }
-        } catch {message="Drinks are saved on this iPhone. Health sync will retry. "+error.localizedDescription}
+        } catch {healthStatus="Drinks are saved on this iPhone. Health sync will retry. "+error.localizedDescription}
     }
     func restore() async {
         do {
