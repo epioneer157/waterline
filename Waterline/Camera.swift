@@ -18,7 +18,8 @@ struct Camera: View {
     @State private var paused = false
     @State private var candidate: Int?
     @State private var began = Date()
-    @State private var retryCount = 0
+    @State private var generation = 0
+    @State private var trials: [Int] = []
     @AppStorage("scanDiagnostics") private var diagnostics = false
     @State private var frozen: BottleReading?
     @State private var elapsed = 0.0
@@ -33,24 +34,8 @@ struct Camera: View {
         ZStack(alignment: .bottom) {
             LiveBottlePreview(session: capture.session).ignoresSafeArea()
             if automatic && capture.ready && capture.problem == nil {
-                if let reading = frozen ?? capture.displayReading {
-                    GeometryReader { proxy in
-                        let size = proxy.size
-                        let scale = max(size.width/reading.size.width, size.height/reading.size.height)
-                        Path { path in
-                            for (i, p) in reading.outline.enumerated() {
-                                let point = CGPoint(x: size.width/2 + (p.x-reading.size.width/2)*scale,
-                                                    y: size.height/2 + (p.y-reading.size.height/2)*scale)
-                                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                            }
-                            path.closeSubpath()
-                        }
-                        .stroke(locked ? Color.green : Color.white, lineWidth: 2)
-                        .shadow(color: (candidate != nil || locked) ? .green : .white, radius: 6)
-                    }.ignoresSafeArea().allowsHitTesting(false)
-                }
                 if diagnostics {
-                    Text(diagnosticText).font(.caption.monospacedDigit()).padding(8)
+                    Text(diagnosticText + trialText).font(.caption.monospacedDigit()).padding(8)
                         .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
                         .frame(maxHeight: .infinity, alignment: .top).padding(.top, 8).allowsHitTesting(false)
                 }
@@ -80,7 +65,7 @@ struct Camera: View {
                         HStack {
                             Button("−1 oz") { candidate = amount+1 }.disabled(amount >= store.data.level-1)
                             Spacer()
-                            Button("Scan again") { frozen = nil; candidate = nil; paused = true; retryCount = 4; began = Date(); manualHint = false }
+                            Button("Scan again") { frozen = nil; candidate = nil; paused = true; generation += 1; capture.restart(generation); began = Date(); manualHint = false }
                             Spacer()
                             Button("+1 oz") { candidate = amount-1 }.disabled(amount <= 0)
                         }.font(.subheadline).frame(minHeight: 44)
@@ -120,21 +105,31 @@ struct Camera: View {
             if !Task.isCancelled { manualHint = true }
         }
         .onReceive(capture.$reading) { reading in
-            if retryCount > 0 { retryCount -= 1; return }
+
             guard !finished, !calibrating, capture.ready, candidate == nil, phase == .active,
-                  let reading, let current = reading.remaining, current < store.data.level else { return }
+                  let reading, reading.generation == generation, let current = reading.remaining, current < store.data.level else { return }
             if autoSave && !paused && reading.strong && current > 0 && store.data.level-current >= 2 {
-                if reading.stable >= 4 { save(current) }
+                if reading.stable >= 5 && reading.suggestion == current { save(current) }
                 else if Date().timeIntervalSince(began) > 2, let amount = reading.suggestion, amount < store.data.level {
-                    frozen = reading; elapsed = Date().timeIntervalSince(began); candidate = amount
+                    showEstimate(amount, reading: reading)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
             } else if let amount = reading.suggestion, amount < store.data.level {
-                frozen = reading; elapsed = Date().timeIntervalSince(began); candidate = amount
+                showEstimate(amount, reading: reading)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
         .onDisappear { finished = true; capture.stop() }
+    }
+
+    private func showEstimate(_ amount: Int, reading: BottleReading) {
+        frozen = reading
+        elapsed = Date().timeIntervalSince(began)
+        candidate = amount
+        if diagnostics {
+            if trials.count == 10 { trials.removeAll() }
+            trials.append(store.data.level-amount)
+        }
     }
 
     private var locked: Bool {
@@ -148,6 +143,12 @@ struct Camera: View {
             return abs(Double(oz)/Double(store.data.capacity)-0.5) <= 0.15
         }
         return r.suggestion != nil
+    }
+
+    private var trialText: String {
+        guard !trials.isEmpty else { return "" }
+        let values = trials.map { String($0) }.joined(separator: ", ")
+        return "\nScans \(trials.count)/10 • \(values) fl oz"
     }
 
     private var diagnosticText: String {
@@ -164,6 +165,7 @@ struct Camera: View {
         }
         if calibrating { return locked ? "Fill to the shoulder and confirm." : "Center the full bottle upright. Hold still." }
         if let candidate { return "About \(candidate) fl oz remaining" }
+        if !manualHint { return "Hold the bottle upright and steady." }
         if manualHint && capture.reading?.remaining == nil { return "No clear waterline yet. Tap Manual to adjust a photo, or keep scanning." }
         guard let r = capture.reading else { return "Center the bottle upright. Fill most of the frame and leave space above and below." }
         guard let amount = r.remaining else { return "Try a plainer background or tap the shutter to adjust manually." }
@@ -195,21 +197,22 @@ private struct LiveBottlePreview: UIViewRepresentable {
 
 private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     @Published var reading: BottleReading?
-    @Published var displayReading: BottleReading?
-    private var clearOutline: Task<Void, Never>?
+    func restart(_ token: Int) {
+        reading = nil
+        analyzer?.restart(token)
+    }
+    private var clearReading: Task<Void, Never>?
     private var analyzer: BottleAnalyzer?
     func configure(capacity: Int, level: Int, reference: BottleReference?) {
         analyzer = BottleAnalyzer(capacity: capacity, level: level, reference: reference) { [weak self] frame in
             guard let self else { return }
             self.reading = frame
-            // Bridge brief segmentation misses visually only. A stale frame
-            // cannot enable calibration or contribute to automatic logging.
-            if let frame {
-                self.clearOutline?.cancel()
-                self.displayReading = frame
-                self.clearOutline = Task { @MainActor [weak self] in
+            if frame != nil {
+                self.clearReading?.cancel()
+
+                self.clearReading = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(850))
-                    if !Task.isCancelled { self?.displayReading = nil; self?.reading = nil }
+                    if !Task.isCancelled { self?.reading = nil }
                 }
             }
         }
