@@ -65,6 +65,8 @@ struct Home: View {
     @AppStorage("automaticSave") private var autoSave = false
     @AppStorage("bottleReference") private var reference = Data()
     @State private var calibrating = false
+    @State private var calibrationKind = "full"
+    @AppStorage("scanDiagnostics") private var diagnostics = false
     @State private var recentScan: Drink?
     @State private var showCamera=false
     @State private var celebrateAfterCamera=false
@@ -142,7 +144,7 @@ struct Home: View {
                     .foregroundStyle(ink).tint(teal)
                     .transition(.move(edge:.bottom)).zIndex(1)
                 } else {
-                    Camera(calibrating: calibrating, saved: { recentScan = $0 }) { image in
+                    Camera(calibrating: calibrating, calibrationKind: calibrationKind, saved: { recentScan = $0 }) { image in
                         guard let image else {showCamera=false;return}
                         withAnimation(reduceMotion ? nil : .easeInOut(duration:0.35)){captured=image}
                     }.transition(.identity)
@@ -255,11 +257,22 @@ struct Home: View {
             if automatic {
                 Text("Experimental. Use a clear, upright bottle with a visible water surface. Estimates assume a round bottle filled to the shoulder.").foregroundStyle(muted)
                 Button(reference.isEmpty ? "Scan full bottle" : "Replace bottle reference") {
+                    calibrationKind = "full"
                     calibrating = true
                     showCamera = true
                 }.yellowSave().disabled(!store.data.setup || store.data.level != store.data.capacity)
                 Text("Set your capacity and refill before scanning a full bottle. Only measurements are stored on this iPhone.").font(.footnote).foregroundStyle(muted)
+                Toggle("Scan diagnostics", isOn: $diagnostics)
                 if !reference.isEmpty {
+                    if let ref = try? JSONDecoder().decode(BottleReference.self, from: reference), ref.capacity == store.data.capacity {
+                        Button(ref.emptyEdges == nil ? "Scan empty bottle" : "Replace empty scan") {
+                            calibrationKind = "empty"; calibrating = true; showCamera = true
+                        }
+                        Button(ref.halfReading == nil ? "Scan half-full bottle" : "Replace half-full scan") {
+                            calibrationKind = "half"; calibrating = true; showCamera = true
+                        }
+                        Text("Optional. Scan the same empty bottle, then fill it with exactly half its capacity by volume. These scans won’t log a drink.").font(.footnote).foregroundStyle(muted)
+                    }
                     Toggle("Automatically save strong matches", isOn: $autoSave)
                     Text("May log incorrect amounts, including to Apple Health when sync is on. Leave off to review each estimate.").font(.footnote).foregroundStyle(muted)
                     Button("Forget bottle") { reference = Data(); autoSave = false }
