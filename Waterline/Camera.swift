@@ -19,7 +19,12 @@ struct Camera: View {
     @State private var candidate: Int?
     @State private var began = Date()
     @State private var retryCount = 0
+    @AppStorage("scanDiagnostics") private var diagnostics = false
+    @State private var frozen: BottleReading?
+    @State private var elapsed = 0.0
+    @State private var manualHint = false
     let calibrating: Bool
+    let calibrationKind: String
     let saved: (Drink) -> Void
     let finish: (UIImage?) -> Void
     @StateObject private var capture = BottleCapture()
@@ -28,7 +33,7 @@ struct Camera: View {
         ZStack(alignment: .bottom) {
             LiveBottlePreview(session: capture.session).ignoresSafeArea()
             if automatic && capture.ready && capture.problem == nil {
-                if candidate == nil, let reading = capture.displayReading {
+                if let reading = frozen ?? capture.displayReading {
                     GeometryReader { proxy in
                         let size = proxy.size
                         let scale = max(size.width/reading.size.width, size.height/reading.size.height)
@@ -41,15 +46,30 @@ struct Camera: View {
                             path.closeSubpath()
                         }
                         .stroke(locked ? Color.green : Color.white, lineWidth: 2)
-                        .shadow(color: locked ? .green : .white, radius: 6)
+                        .shadow(color: (candidate != nil || locked) ? .green : .white, radius: 6)
                     }.ignoresSafeArea().allowsHitTesting(false)
+                }
+                if diagnostics {
+                    Text(diagnosticText).font(.caption.monospacedDigit()).padding(8)
+                        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+                        .frame(maxHeight: .infinity, alignment: .top).padding(.top, 8).allowsHitTesting(false)
                 }
                 VStack(spacing: 12) {
                     Text(instruction).font(.headline).multilineTextAlignment(.center)
                     if calibrating {
-                        Button("Remember full bottle") {
+                        Button(calibrationKind == "full" ? "Remember full bottle" : "Save calibration") {
                             guard let reading = capture.reading, locked else { return }
-                            if let data = try? JSONEncoder().encode(reading.profile) {
+                            var profile = reading.profile
+                            if calibrationKind != "full" {
+                                guard var old = try? JSONDecoder().decode(BottleReference.self, from: reference), reading.matches else { return }
+                                if calibrationKind == "empty" {
+                                    old.emptyEdges = profile.edges
+                                    old.halfReading = nil
+                                } else { old.halfReading = reading.remaining }
+                                profile = old
+                            }
+                            if let data = try? JSONEncoder().encode(profile) {
+                                autoSave = false
                                 reference = data
                                 finished = true
                                 finish(nil)
@@ -57,7 +77,13 @@ struct Camera: View {
                         }.yellowSave().disabled(!locked)
                     } else if let amount = candidate {
                         Button("Save \(store.data.level-amount) fl oz") { save(amount) }.yellowSave()
-                        Button("Scan again") { candidate = nil; paused = true; retryCount = 3 }
+                        HStack {
+                            Button("−1 oz") { candidate = amount+1 }.disabled(amount >= store.data.level-1)
+                            Spacer()
+                            Button("Scan again") { frozen = nil; candidate = nil; paused = true; retryCount = 4; began = Date(); manualHint = false }
+                            Spacer()
+                            Button("+1 oz") { candidate = amount-1 }.disabled(amount <= 0)
+                        }.font(.subheadline).frame(minHeight: 44)
                     }
                 }.padding().background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 20))
                     .padding(.horizontal).padding(.bottom, 106)
@@ -83,10 +109,15 @@ struct Camera: View {
         }.foregroundStyle(.white).background(.black).statusBarHidden()
         .task {
             if automatic {
-                let ref = try? JSONDecoder().decode(BottleReference.self, from: reference)
-                capture.configure(capacity: store.data.capacity, reference: calibrating ? nil : ref)
+                var ref = try? JSONDecoder().decode(BottleReference.self, from: reference)
+                if calibrating { ref?.halfReading = nil }
+                capture.configure(capacity: store.data.capacity, level: calibrating ? store.data.capacity : store.data.level, reference: calibrating && calibrationKind == "full" ? nil : ref)
             }
             await capture.start()
+        }
+        .task(id: began) {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { manualHint = true }
         }
         .onReceive(capture.$reading) { reading in
             if retryCount > 0 { retryCount -= 1; return }
@@ -95,11 +126,11 @@ struct Camera: View {
             if autoSave && !paused && reading.strong && current > 0 && store.data.level-current >= 2 {
                 if reading.stable >= 4 { save(current) }
                 else if Date().timeIntervalSince(began) > 2, let amount = reading.suggestion, amount < store.data.level {
-                    candidate = amount
+                    frozen = reading; elapsed = Date().timeIntervalSince(began); candidate = amount
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
             } else if let amount = reading.suggestion, amount < store.data.level {
-                candidate = amount
+                frozen = reading; elapsed = Date().timeIntervalSince(began); candidate = amount
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
@@ -108,13 +139,32 @@ struct Camera: View {
 
     private var locked: Bool {
         guard let r = capture.reading else { return false }
-        if calibrating { return r.tracked >= 3 }
+        if calibrating {
+            guard r.tracked >= 3 else { return false }
+            if calibrationKind == "full" { return true }
+            guard r.matches else { return false }
+            if calibrationKind == "empty" { return true }
+            guard let oz = r.remaining, r.stable >= 3 else { return false }
+            return abs(Double(oz)/Double(store.data.capacity)-0.5) <= 0.15
+        }
         return r.suggestion != nil
     }
 
+    private var diagnosticText: String {
+        guard let r = frozen ?? capture.reading else { return "Searching • No bottle lock" }
+        let confidence = r.strong ? "Strong" : (r.suggestion == nil ? "Checking" : "Review")
+        let time = String(format: "%.2f", frozen == nil ? Date().timeIntervalSince(began) : elapsed)
+        return "\(r.mode) • \(r.fps) fps • \(r.milliseconds) ms • \(time) s\n\(confidence) • edge \(r.contrast) • stable \(r.stable) • \(r.matches ? "Matched" : "No match")"
+    }
+
     private var instruction: String {
+        if calibrating && calibrationKind != "full" {
+            let label = calibrationKind == "empty" ? "empty" : "half-full"
+            return locked ? "Confirm the \(label) bottle." : "Center the same \(label) bottle upright. Hold still."
+        }
         if calibrating { return locked ? "Fill to the shoulder and confirm." : "Center the full bottle upright. Hold still." }
         if let candidate { return "About \(candidate) fl oz remaining" }
+        if manualHint && capture.reading?.remaining == nil { return "No clear waterline yet. Tap Manual to adjust a photo, or keep scanning." }
         guard let r = capture.reading else { return "Center the bottle upright. Fill most of the frame and leave space above and below." }
         guard let amount = r.remaining else { return "Try a plainer background or tap the shutter to adjust manually." }
         if amount >= store.data.level { return "No drop detected. If you refilled, tap Cancel and then Refill." }
@@ -148,8 +198,8 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
     @Published var displayReading: BottleReading?
     private var clearOutline: Task<Void, Never>?
     private var analyzer: BottleAnalyzer?
-    func configure(capacity: Int, reference: BottleReference?) {
-        analyzer = BottleAnalyzer(capacity: capacity, reference: reference) { [weak self] frame in
+    func configure(capacity: Int, level: Int, reference: BottleReference?) {
+        analyzer = BottleAnalyzer(capacity: capacity, level: level, reference: reference) { [weak self] frame in
             guard let self else { return }
             self.reading = frame
             // Bridge brief segmentation misses visually only. A stale frame
