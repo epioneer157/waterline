@@ -399,6 +399,7 @@ struct ReminderCard:View {
             }
         }
     }
+    @State private var saveToastID: UUID?
     @State private var settingsPrompt=false
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
@@ -423,8 +424,22 @@ struct ReminderCard:View {
             Button("Cancel",role:.cancel){}
         } message:{Text("Turn on notifications for Waterline in iPhone Settings.")}
         if !status.isEmpty{Text(status).foregroundStyle(muted)}
-    }.toggleStyle(PrototypeCheckbox()).panelCard().task(id:phase){if phase == .active {await refreshPermission()}}}
+    }.toggleStyle(PrototypeCheckbox()).panelCard()
+    .overlay(alignment: .bottom) {
+        if let id = saveToastID {
+            Label("Reminder settings saved", systemImage: "checkmark")
+                .font(.subheadline.bold()).padding(.horizontal, 16).padding(.vertical, 10)
+                .foregroundStyle(Color.white).background(darkInk, in: Capsule())
+                .padding(.bottom, 8).allowsHitTesting(false)
+                .task(id: id) {
+                    UIAccessibility.post(notification: .announcement, argument: "Reminder settings saved")
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    if saveToastID == id { saveToastID = nil }
+                }
+        }
+    }.onDisappear { saveToastID = nil }.task(id:phase){if phase == .active {await refreshPermission()}}}
     @MainActor func save() async {
+        saveToastID = nil
         guard Self.minute(endTime)>=Self.minute(start) else {status="Choose an end time at or after the start time.";return}
         guard let interval=Int(hours),(1...24).contains(interval) else {status="Enter an interval from 1 to 24 hours.";return}
         if enabled {
@@ -440,7 +455,7 @@ struct ReminderCard:View {
         await scheduleReminders(store.data)
         let pending=await UNUserNotificationCenter.current().pendingNotificationRequests()
         let next=pending.filter{$0.identifier.hasPrefix("waterline.")}.compactMap{($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()}.min()
-        if let next {status="Next reminder: " + next.formatted(date:.abbreviated,time:.shortened)}
+        if let next {saveToastID = UUID();status="Next reminder: " + next.formatted(date:.abbreviated,time:.shortened)}
         else {status="No reminder is scheduled. Save again to retry."}
     }
 }
