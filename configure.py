@@ -19,7 +19,7 @@ subs=rows("/v1/subscriptionGroups/"+g["id"]+"/subscriptions")
 pid="com.epioneer.waterline.monthly"
 sub=next((v for v in subs if v["attributes"]["productId"]==pid),None) or create("subscriptions",dict(name="Waterline Monthly",productId=pid),{"group":group})
 sid=sub["id"]; base="/v1/subscriptions/"+sid; subrel=rel("subscriptions",sid)
-req("PATCH",base,json={"data":{"type":"subscriptions","id":sid,"attributes":{"subscriptionPeriod":"ONE_MONTH","reviewNote":"Log one drink with the bottle or camera to see the offer. Dismiss it and attempt another drink to reopen it."}}})
+print("Subscription attributes",sub["attributes"])
 if not rows("/v1/subscriptionGroups/"+g["id"]+"/subscriptionGroupLocalizations"):
     create("subscriptionGroupLocalizations",dict(name="Waterline",locale="en-US"),{"group":group})
 if not rows(base+"/subscriptionLocalizations"):
