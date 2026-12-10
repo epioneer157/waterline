@@ -161,10 +161,16 @@ struct Home: View {
                         Bottle(fraction:CGFloat(manual ?? store.data.level)/CGFloat(max(1,store.data.capacity)),editing:manual != nil)
                             .animation(reduceMotion || manual != nil ? nil : .easeInOut(duration:0.48),value:CGFloat(manual ?? store.data.level)/CGFloat(max(1,store.data.capacity)))
                             .accessibilityLabel("Bottle, \(manual ?? store.data.level) fluid ounces left")
-                            .frame(width:96,height:159).contentShape(Rectangle()).onTapGesture{manual=manual ?? store.data.level}
-                            .overlay {if manual != nil {GeometryReader{g in Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in
-                                manual=min(store.data.level,max(0,Int((Double(store.data.capacity)*(102-106*v.location.y/g.size.height)/65).rounded())))
-                            })}}}
+                            .overlay {
+                                GeometryReader { bounds in
+                                    Color.clear.contentShape(Rectangle())
+                                        .gesture(DragGesture(minimumDistance:0).onChanged { touch in
+                                            let fraction=(102-106*touch.location.y/bounds.size.height)/65
+                                            manual=min(store.data.level,max(0,Int((CGFloat(store.data.capacity)*fraction).rounded())))
+                                        })
+                                }
+                            }
+                            .frame(width:96,height:159)
                         Text("\(manual ?? store.data.level) fl oz left").font(.system(size:13))
                         Button("Refill"){panel = .refill}.buttonStyle(ActionStyle(background:Color(red:0.09,green:0.42,blue:0.65),foreground:.white,verticalPadding:10))
                     }.frame(width:112)
@@ -343,6 +349,7 @@ struct ReminderCard:View {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
         await refreshPermission()
     }
+    @State private var showTimePicker=false
     @State private var settingsPrompt=false
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
@@ -356,8 +363,22 @@ struct ReminderCard:View {
                 }
             }
         Group {
-        VStack(alignment:.leading,spacing:6){Text("Start time");Text(start.formatted(date:.omitted,time:.shortened)).overlay {DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden().opacity(0.02)}
-            .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
+        VStack(alignment:.leading,spacing:6){
+            Text("Start time")
+            Button {showTimePicker=true} label:{
+                Text(start.formatted(date:.omitted,time:.shortened))
+                    .padding(.horizontal,10).frame(width:144,height:44,alignment:.leading)
+                    .overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("Start time").accessibilityValue(start.formatted(date:.omitted,time:.shortened))
+            .sheet(isPresented:$showTimePicker){
+                VStack {
+                    DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute)
+                        .datePickerStyle(.wheel).labelsHidden()
+                    Button("Done"){showTimePicker=false}.buttonStyle(ActionStyle())
+                }.padding().presentationDetents([.height(300)])
+            }
+        }
         VStack(alignment:.leading,spacing:6){Text("Repeat every (hours)");TextField("Hours",text:$hours).keyboardType(.numberPad).padding(12).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         Toggle("Stop when I reach my daily goal",isOn:$stop)
         Button("Save reminders"){Task{await save()}}.buttonStyle(ActionStyle(background:enabled ? gold : Color.gray.opacity(0.25),foreground:enabled ? darkInk : muted))
