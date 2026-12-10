@@ -79,6 +79,8 @@ struct Home: View {
                     }
                 }.padding(.horizontal,18).padding(.top,28).padding(.bottom,30).frame(maxWidth:500).frame(maxWidth:.infinity)
             }.scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge:.top,spacing:0){Color.white.frame(height:1).background(Color.white.ignoresSafeArea(edges:.top)).environment(\.colorScheme,.light)}
+
             HStack(spacing:0){
                 ForEach(0..<3,id:\.self){i in
                     Button{tab=i; entering=false}label:{
@@ -103,7 +105,9 @@ struct Home: View {
                             .frame(maxWidth:540).frame(maxWidth:.infinity)
                     }
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    .background(card.ignoresSafeArea(edges:.bottom))
+                    .background(card).clipShape(UnevenRoundedRectangle(topLeadingRadius:24,topTrailingRadius:24))
+                    .background(alignment:.bottom){card.frame(height:1).ignoresSafeArea(edges:.bottom)}
+                    .padding(.top,10)
                     .foregroundStyle(ink).tint(teal)
                     .transition(.move(edge:.bottom)).zIndex(1)
                 } else {
@@ -250,7 +254,7 @@ struct Home: View {
 }
 struct GoalLabel:LabelStyle{
     let met:Bool
-    func makeBody(configuration:Configuration)->some View {HStack{configuration.icon.foregroundStyle(met ? gold:teal);configuration.title}.font(.system(size:16))}
+    func makeBody(configuration:Configuration)->some View {HStack{if met {Image(systemName:"checkmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(darkInk,gold)} else {configuration.icon.foregroundStyle(teal)};configuration.title}.font(.system(size:16))}
 }
 struct Bottle:View, Animatable {
     var fraction:CGFloat
@@ -334,22 +338,29 @@ struct ReminderCard:View {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
         await refreshPermission()
     }
+    @State private var settingsPrompt=false
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
         Text("Drink reminders").panelTitle()
         Toggle("Enable reminders",isOn:$enabled).padding(.vertical,4)
-            .onChange(of:enabled){_,on in if on && permission == .notDetermined {Task{await requestPermission()}}}
+            .onChange(of:enabled){_,on in
+                status=""
+                if !on {
+                    UserDefaults.standard.set(false,forKey:"reminderEnabled")
+                    Task{await scheduleReminders(store.data)}
+                }
+            }
+        Group {
         VStack(alignment:.leading,spacing:6){Text("Start time");Text(start.formatted(date:.omitted,time:.shortened)).overlay {DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute).labelsHidden().opacity(0.02)}
-            .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}.disabled(!allowed).opacity(allowed ? 1 : 0.55)
+            .padding(.horizontal,8).frame(width:144,height:44,alignment:.leading).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         VStack(alignment:.leading,spacing:6){Text("Repeat every (hours)");TextField("Hours",text:$hours).keyboardType(.numberPad).padding(12).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         Toggle("Stop when I reach my daily goal",isOn:$stop)
-        Text("Allow notifications on this iPhone to receive drink reminders at the times you choose.").foregroundStyle(muted).lineSpacing(3).padding(.vertical,4)
-        if permission == .denied, let url=URL(string:UIApplication.openNotificationSettingsURLString) {
-            HStack(spacing:4){Text("Allow notifications in");Link("iPhone Settings",destination:url).underline()}
-        } else if permission == .notDetermined {
-            Button("Allow notifications"){Task{await requestPermission()}}.buttonStyle(ActionStyle())
-        }
-        Button("Save reminders"){Task{await save()}}.yellowSave()
+        Button("Save reminders"){Task{await save()}}.buttonStyle(ActionStyle(background:enabled ? gold : Color.gray.opacity(0.25),foreground:enabled ? darkInk : muted))
+        }.disabled(!enabled).opacity(enabled ? 1 : 0.5)
+        .alert("Allow drink reminders?",isPresented:$settingsPrompt){
+            Button("iPhone Settings"){if let url=URL(string:UIApplication.openNotificationSettingsURLString){UIApplication.shared.open(url)}}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("Turn on notifications for Waterline in iPhone Settings.")}
         if !status.isEmpty{Text(status).foregroundStyle(muted)}
     }.toggleStyle(PrototypeCheckbox()).panelCard().task(id:phase){if phase == .active {await refreshPermission()}}}
     @MainActor func save() async {
@@ -357,7 +368,7 @@ struct ReminderCard:View {
         if enabled {
             await refreshPermission()
             if permission == .notDetermined {await requestPermission()}
-            guard allowed else{status="Notifications must be allowed to save enabled reminders.";return}
+            guard allowed else{settingsPrompt=true;return}
         }
         let defaults=UserDefaults.standard, c=Calendar.current
         defaults.set(enabled,forKey:"reminderEnabled");defaults.set(interval,forKey:"reminderHours")
