@@ -27,7 +27,7 @@ struct Camera: View {
         ZStack(alignment: .bottom) {
             LiveBottlePreview(session: capture.session).ignoresSafeArea()
             if automatic && capture.ready && capture.problem == nil {
-                if candidate == nil, let reading = capture.reading {
+                if candidate == nil, let reading = capture.displayReading {
                     GeometryReader { proxy in
                         let size = proxy.size
                         let scale = max(size.width/reading.size.width, size.height/reading.size.height)
@@ -103,14 +103,15 @@ struct Camera: View {
     }
 
     private var locked: Bool {
-        guard let r = capture.reading, r.stable >= 4 else { return false }
-        return calibrating || r.remaining != nil
+        guard let r = capture.reading else { return false }
+        if calibrating { return r.tracked >= 4 }
+        return r.stable >= 4 && r.remaining != nil
     }
 
     private var instruction: String {
         if calibrating { return locked ? "Fill to the shoulder and confirm." : "Center the full bottle upright. Hold still." }
         if let candidate { return "About \(candidate) fl oz remaining" }
-        guard let r = capture.reading else { return "Center one clear bottle upright. Include the cap and base." }
+        guard let r = capture.reading else { return "Center the bottle upright. Fill most of the frame and leave space above and below." }
         guard let amount = r.remaining else { return "Try a plainer background or tap the shutter to adjust manually." }
         if amount >= store.data.level { return "No drop detected. If you refilled, tap Cancel and then Refill." }
         return "Hold still…"
@@ -140,10 +141,23 @@ private struct LiveBottlePreview: UIViewRepresentable {
 
 private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     @Published var reading: BottleReading?
+    @Published var displayReading: BottleReading?
+    private var clearOutline: Task<Void, Never>?
     private var analyzer: BottleAnalyzer?
     func configure(capacity: Int, reference: BottleReference?) {
         analyzer = BottleAnalyzer(capacity: capacity, reference: reference) { [weak self] frame in
-            self?.reading = frame
+            guard let self else { return }
+            self.reading = frame
+            // Bridge brief segmentation misses visually only. A stale frame
+            // cannot enable calibration or contribute to automatic logging.
+            if let frame {
+                self.clearOutline?.cancel()
+                self.displayReading = frame
+                self.clearOutline = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(650))
+                    if !Task.isCancelled { self?.displayReading = nil; self?.reading = nil }
+                }
+            }
         }
     }
     let session = AVCaptureSession()
