@@ -20,7 +20,11 @@ jobs:
           let restored = try JSONDecoder().decode(BottleReference.self, from: encoded)
           precondition(restored.emptyEdges == nil && restored.halfReading == nil)
           precondition(BottleMath.ounces(widths, full: 3, surface: 50, capacity: 32) == 16)
-          precondition(BottleMath.suggestion([16, 15, 16], capacity: 32) == 16)
+          precondition(BottleMath.suggestion([16, 15, 16], capacity: 32) == nil)
+          precondition(BottleMath.suggestion([18, 16, 15, 16, 17], capacity: 32) == 16)
+          precondition(BottleMath.suggestion([17, 17, 17, 17, 17], capacity: 32) == 17)
+          precondition(BottleMath.suggestion([15, 15, 18, 18, 15], capacity: 32) == nil)
+          precondition(BottleMath.suggestion([16, 16, 16, 16, 19], capacity: 32) == nil)
           precondition(BottleMath.suggestion([10, 10, 22], capacity: 32) == nil)
           SWIFT
           xcrun swift "$RUNNER_TEMP/check.swift"
