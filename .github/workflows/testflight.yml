@@ -1,7 +1,7 @@
 name: Waterline TestFlight
 on:
   push:
-    branches: [main]
+    branches: [automatic-scanning]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +10,20 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Check measurement math and compatibility
+        run: |
+          sed '/^final class BottleAnalyzer/,$d' Waterline/BottleAnalyzer.swift > "$RUNNER_TEMP/check.swift"
+          cat >> "$RUNNER_TEMP/check.swift" <<'SWIFT'
+          let widths = Array(repeating: 1.0, count: 100)
+          let profile = BottleReference(capacity: 32, aspect: 0.4, widths: widths, edges: widths, full: 3)
+          let encoded = try JSONEncoder().encode(profile)
+          let restored = try JSONDecoder().decode(BottleReference.self, from: encoded)
+          precondition(restored.emptyEdges == nil && restored.halfReading == nil)
+          precondition(BottleMath.ounces(widths, full: 3, surface: 50, capacity: 32) == 16)
+          precondition(BottleMath.suggestion([16, 15, 16], capacity: 32) == 16)
+          precondition(BottleMath.suggestion([10, 10, 22], capacity: 32) == nil)
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/check.swift"
       - name: Generate Xcode project
         run: |
           brew install xcodegen
@@ -38,6 +52,7 @@ jobs:
           options="$RUNNER_TEMP/export.plist"
           /usr/bin/plutil -create xml1 "$options"
           /usr/bin/plutil -insert method -string app-store-connect "$options"
+          /usr/bin/plutil -insert testFlightInternalTestingOnly -bool YES "$options"
           /usr/bin/plutil -insert destination -string upload "$options"
           /usr/bin/plutil -insert teamID -string "$TEAM" "$options"
           if [[ -n "$DIST_P12" || -n "$APP_PROFILE" ]]; then
