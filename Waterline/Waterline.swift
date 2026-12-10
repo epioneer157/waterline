@@ -61,6 +61,11 @@ struct Home: View {
     @EnvironmentObject var store:Store
     @State var panel:Panel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("automaticDetection") private var automatic = true
+    @AppStorage("automaticSave") private var autoSave = false
+    @AppStorage("bottleReference") private var reference = Data()
+    @State private var calibrating = false
+    @State private var recentScan: Drink?
     @State private var showCamera=false
     @State private var celebrateAfterCamera=false
     @State private var celebration:Date?
@@ -87,6 +92,17 @@ struct Home: View {
                     HStack(spacing:10){
                         Text("≈").font(.system(size:24,weight:.bold)).frame(width:34,height:34).foregroundStyle(.white).background(Color(red:0,green:0.48,blue:0.52),in:RoundedRectangle(cornerRadius:12))
                         Text("Waterline").font(.system(size:23,weight:.bold)).tracking(-1)
+                    }
+                    if let drink = recentScan, store.data.drinks.contains(where: { $0.id == drink.id }) {
+                        HStack {
+                            Text("\(drink.ounces) fl oz added").bold()
+                            Spacer()
+                            Button("Undo") { store.delete(drink.id); recentScan = nil }
+                            Button("Edit") { panel = .edit(drink); recentScan = nil }
+                        }.panelCard().task(id: drink.id) {
+                            try? await Task.sleep(for: .seconds(8))
+                            if !Task.isCancelled { recentScan = nil }
+                        }
                     }
                     switch tab {
                     case 1: calendar
@@ -126,7 +142,7 @@ struct Home: View {
                     .foregroundStyle(ink).tint(teal)
                     .transition(.move(edge:.bottom)).zIndex(1)
                 } else {
-                    Camera { image in
+                    Camera(calibrating: calibrating, saved: { recentScan = $0 }) { image in
                         guard let image else {showCamera=false;return}
                         withAnimation(reduceMotion ? nil : .easeInOut(duration:0.35)){captured=image}
                     }.transition(.identity)
@@ -211,7 +227,7 @@ struct Home: View {
                     Button("Cancel"){manual=nil}.buttonStyle(ActionStyle())
                 }.panelCard()
             } else {
-                Button("Take a bottle photo"){guard store.beginDrink() else{return};if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
+                Button(automatic ? "Scan bottle" : "Take a bottle photo"){calibrating=false;guard store.beginDrink() else{return};if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
             }
             VStack(alignment:.leading,spacing:12){
                 Text("Today’s drinks").panelTitle()
@@ -231,6 +247,21 @@ struct Home: View {
     func clock(_ d:Drink)->some View {HStack(spacing:4){Image("wl-clock").resizable().scaledToFit().frame(width:20,height:20).foregroundStyle(teal);Text(d.date.formatted(date:.omitted,time:.shortened))}}
     var settings:some View {VStack(alignment:.leading,spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Settings").panelTitle()
+            Toggle("Automatic bottle detection", isOn: $automatic)
+            if automatic {
+                Text("Experimental. Use a clear, upright bottle with a visible water surface. Estimates assume a round bottle filled to the shoulder.").foregroundStyle(muted)
+                Button(reference.isEmpty ? "Scan full bottle" : "Replace bottle reference") {
+                    calibrating = true
+                    showCamera = true
+                }.yellowSave().disabled(!store.data.setup || store.data.level != store.data.capacity)
+                Text("Set your capacity and refill before scanning a full bottle. Only measurements are stored on this iPhone.").font(.footnote).foregroundStyle(muted)
+                if !reference.isEmpty {
+                    Toggle("Automatically save strong matches", isOn: $autoSave)
+                    Text("May log incorrect amounts, including to Apple Health when sync is on. Leave off to review each estimate.").font(.footnote).foregroundStyle(muted)
+                    Button("Forget bottle") { reference = Data(); autoSave = false }
+                }
+            }
+            Divider()
             Toggle("Sync to Apple Health",isOn:Binding(get:{store.data.sync},set:{on in Task{await store.enable(on)}}))
             Text(store.healthStatus ?? "Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
         }.toggleStyle(PrototypeCheckbox()).panelCard()
