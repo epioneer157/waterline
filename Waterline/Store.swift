@@ -57,10 +57,11 @@ struct Journal: Codable {
     }
     func refill(_ ounces:Int){ commit { $0.capacity=ounces; $0.level=ounces; $0.fill=UUID(); $0.scanHint=nil; $0.setup=true } }
     func goal(_ ounces:Int){ commit { $0.goal=ounces } }
-    func log(_ remaining:Int, scanHint:ScanHint? = nil){
-        guard remaining >= 0, remaining < data.level else {return}
-        commit { $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining; $0.scanHint=scanHint }
+    @discardableResult func log(_ remaining:Int, scanHint:ScanHint? = nil)->Bool {
+        guard remaining >= 0, remaining < data.level else {return false}
+        guard commit({ $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining; $0.scanHint=scanHint }) else {return false}
         Task { await flush() }
+        return true
     }
     func edit(_ id:UUID,_ ounces:Int,_ date:Date){
         guard let i=data.drinks.firstIndex(where:{$0.id==id}) else{return}
