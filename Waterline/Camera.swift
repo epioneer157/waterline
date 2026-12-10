@@ -117,7 +117,7 @@ struct PhotoReview:View{
     @State private var top=0.15
     @State private var base=0.9
     @State private var surface=0.5
-    @State private var adjusting=false
+    @State private var feedback=""
     @State private var ready=false
     @State private var hint: ScanHint?
     @State private var detectedBounds: ClosedRange<Double>?
@@ -125,28 +125,48 @@ struct PhotoReview:View{
     var body:some View{
         VStack(alignment:.leading,spacing:12){
             Text("Review water level").panelTitle()
-            Text("Drag the yellow line to the water surface if the estimate is off.").foregroundStyle(muted)
+            Text("Drag the white lines to the full and empty marks. Drag the yellow line to the water.").foregroundStyle(muted)
             Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
-                .overlay{GeometryReader{g in
-                    Rectangle().fill(.white).frame(height:2).position(x:g.size.width/2,y:g.size.height*top)
-                    Rectangle().fill(.white).frame(height:2).position(x:g.size.width/2,y:g.size.height*base)
-                    Text("\(max(0,store.data.level-remaining)) fl oz drunk").font(.caption.bold()).foregroundStyle(.black).padding(6).background(.yellow,in:Capsule())
-                        .frame(maxWidth:.infinity).background(alignment:.center){Rectangle().fill(.yellow).frame(height:2)}
-                        .frame(width:g.size.width*0.65,height:44).contentShape(Rectangle())
-                        .position(x:g.size.width/2,y:g.size.height*surface)
-                        .gesture(DragGesture(minimumDistance:0,coordinateSpace:.named("photo")).onChanged{v in surface=min(base,max(top,v.location.y/g.size.height))})
-                }.coordinateSpace(name:"photo")}
-            Text("Adjust waterline")
-            Slider(value:$surface,in:top...base)
-            DisclosureGroup("Set bottle bounds manually",isExpanded:$adjusting){
-                Text("Full level"); Slider(value:$top,in:0...(base-0.02)).onChange(of:top){_,n in surface=max(n,surface)}
-                Text("Empty level"); Slider(value:$base,in:(top+0.02)...1).onChange(of:base){_,n in surface=min(n,surface)}
-            }
-            Button("Save drink"){var confirmed = detectedBounds == (top...base) ? hint : nil
-                confirmed?.surface = (surface-top)/(base-top)
-                store.log(remaining, scanHint:confirmed);close()}.yellowSave().disabled(!ready || remaining>=store.data.level)
+                .overlay { GeometryReader { g in
+                    marker("Full",top,g.size)
+                    marker("Empty",base,g.size)
+                    marker("Water",surface,g.size)
+                }.coordinateSpace(name:"photo") }
+            if !feedback.isEmpty {Text(feedback).foregroundStyle(muted)}
+            Button("Save drink"){
+                guard remaining < store.data.level else {
+                    feedback="This reading records 0 fl oz. Move the yellow line to the current water level, or cancel."
+                    return
+                }
+                var confirmed = detectedBounds == (top...base) ? hint : nil
+                confirmed?.surface=(surface-top)/(base-top)
+                if store.log(remaining,scanHint:confirmed){close()}
+                else {feedback=store.message ?? "Couldn’t save this reading. Try again."}
+            }.yellowSave().disabled(!ready)
             Button("Cancel"){close()}.buttonStyle(ActionStyle())
         }.padding(21).onAppear{estimate()}
+    }
+    private func marker(_ name:String,_ fraction:Double,_ size:CGSize)->some View {
+        let water=name=="Water"
+        let color:Color=water ? .yellow : .white
+        // Separate the handles horizontally so all three stay reachable at an overlap.
+        let x:CGFloat=name=="Full" ? 0.16 : (water ? 0.50 : 0.84)
+        return ZStack {
+            Rectangle().fill(color).frame(height:2).shadow(radius:1)
+            Text(water ? "\(max(0,store.data.level-remaining)) fl oz drunk" : name)
+                .font(.caption.bold()).foregroundStyle(.black).padding(4).background(color,in:Capsule())
+                .position(x:size.width*x,y:22)
+        }
+        .frame(width:size.width,height:44)
+        .contentShape(Rectangle().path(in:CGRect(x:0,y:14,width:size.width,height:16)).union(Path(CGRect(x:size.width*x-32,y:0,width:64,height:44))))
+        .highPriorityGesture(DragGesture(minimumDistance:0,coordinateSpace:.named("photo")).onChanged{ value in
+            let at=min(1,max(0,value.location.y/max(1,size.height)))
+            if name=="Full"{top=min(at,base-0.025);surface=max(top,surface)}
+            else if water {surface=min(base,max(top,at))}
+            else {base=max(at,top+0.025);surface=min(base,surface)}
+            feedback=""
+        })
+        .position(x:size.width/2,y:size.height*fraction)
     }
     private func estimate(){
         defer{ready=true}
@@ -156,18 +176,18 @@ struct PhotoReview:View{
         let format=UIGraphicsImageRendererFormat();format.scale=1
         let upright=UIGraphicsImageRenderer(size:size,format:format).image{_ in image.draw(in:CGRect(origin:.zero,size:size))}
         var bytes=[UInt8](repeating:0,count:w*h*4)
-        guard let cg=upright.cgImage,let url=Bundle.main.url(forResource:"detect",withExtension:"js"),let code=try? String(contentsOf:url,encoding:.utf8),let js=JSContext() else{adjusting=true;return}
+        guard let cg=upright.cgImage,let url=Bundle.main.url(forResource:"detect",withExtension:"js"),let code=try? String(contentsOf:url,encoding:.utf8),let js=JSContext() else{return}
         let rendered=bytes.withUnsafeMutableBytes{buffer -> Bool in
             guard let ctx=CGContext(data:buffer.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
             ctx.draw(cg,in:CGRect(origin:.zero,size:size));return true
         }
-        guard rendered else{adjusting=true;return}
+        guard rendered else{return}
         js.evaluateScript(code)
         var arguments:[Any] = [bytes,w,h]
         if let prior=store.data.scanHint {
             arguments.append(["profile":prior.profile,"aspect":prior.aspect,"surface":prior.surface] as [String:Any])
         }
-        guard let value=js.objectForKeyedSubscript("measureBottle")?.call(withArguments:arguments),let found=value.toDictionary(),let a=found["top"] as? NSNumber,let b=found["base"] as? NSNumber,let y=found["surface"] as? NSNumber,b.doubleValue-a.doubleValue>Double(h)*0.04 else{adjusting=true;return}
+        guard let value=js.objectForKeyedSubscript("measureBottle")?.call(withArguments:arguments),let found=value.toDictionary(),let a=found["top"] as? NSNumber,let b=found["base"] as? NSNumber,let y=found["surface"] as? NSNumber,b.doubleValue-a.doubleValue>Double(h)*0.04 else{return}
         top=a.doubleValue/Double(h);base=b.doubleValue/Double(h);surface=min(base,max(top,y.doubleValue/Double(h)))
         detectedBounds = top...base
         if let profile=found["profile"] as? [Int], let aspect=found["aspect"] as? NSNumber {
