@@ -17,6 +17,7 @@ struct Camera: View {
     @State private var finished = false
     @State private var paused = false
     @State private var candidate: Int?
+    @State private var retryCount = 0
     let calibrating: Bool
     let saved: (Drink) -> Void
     let finish: (UIImage?) -> Void
@@ -26,7 +27,7 @@ struct Camera: View {
         ZStack(alignment: .bottom) {
             LiveBottlePreview(session: capture.session).ignoresSafeArea()
             if automatic && capture.ready && capture.problem == nil {
-                if let reading = capture.reading {
+                if candidate == nil, let reading = capture.reading {
                     GeometryReader { proxy in
                         let size = proxy.size
                         let scale = max(size.width/reading.size.width, size.height/reading.size.height)
@@ -55,7 +56,7 @@ struct Camera: View {
                         }.yellowSave().disabled(!locked)
                     } else if let amount = candidate {
                         Button("Save \(store.data.level-amount) fl oz") { save(amount) }.yellowSave()
-                        Button("Scan again") { candidate = nil; paused = true }
+                        Button("Scan again") { candidate = nil; paused = true; retryCount = 4 }
                     }
                 }.padding().background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 20))
                     .padding(.horizontal).padding(.bottom, 106)
@@ -87,6 +88,7 @@ struct Camera: View {
             await capture.start()
         }
         .onReceive(capture.$reading) { reading in
+            if retryCount > 0 { retryCount -= 1; return }
             guard !finished, !calibrating, capture.ready, candidate == nil, phase == .active,
                   let reading, reading.stable >= 4, let amount = reading.remaining,
                   amount < store.data.level else { return }
@@ -170,6 +172,9 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
             }
             session.addInput(input)
             session.addOutput(output)
+            if let video = analyzer?.video, !session.canAddOutput(video) {
+                DispatchQueue.main.async { self.problem = "Live scanning unavailable. Cancel or use the shutter for manual review." }
+            }
             if let video = analyzer?.video, session.canAddOutput(video) {
                 session.addOutput(video)
                 if let connection = video.connection(with: .video), connection.isVideoRotationAngleSupported(0) {
