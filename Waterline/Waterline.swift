@@ -441,11 +441,11 @@ private struct GoalFireworks:View {
                     guard t>=0 && t<1.15 else {continue}
                     let cx=size.width*[0.23,0.72,0.49][burst]
                     let cy=size.height*[0.31,0.25,0.44][burst]
-                    for spark in 0..<22 {
-                        let angle=Double(spark)*2*Double.pi/22+Double(burst)
-                        let radius=(1-exp(-3*t))*Double(50+spark%3*12)
+                    for spark in 0..<32 {
+                        let angle=Double(spark)*2*Double.pi/32+Double(burst)
+                        let radius=(1-exp(-3*t))*(Double(size.width)*0.24+Double(spark%3)*15)
                         let x=cx+cos(angle)*radius, y=cy+sin(angle)*radius+30*t*t
-                        ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:4,height:4)),with:.color(colors[(spark+burst)%4].opacity(1-t/1.15)))
+                        ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:6,height:6)),with:.color(colors[(spark+burst)%4].opacity(1-t/1.15)))
                     }
                 }
             }
