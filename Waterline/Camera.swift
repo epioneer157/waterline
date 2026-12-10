@@ -17,6 +17,7 @@ struct Camera: View {
     @State private var finished = false
     @State private var paused = false
     @State private var candidate: Int?
+    @State private var began = Date()
     @State private var retryCount = 0
     let calibrating: Bool
     let saved: (Drink) -> Void
@@ -56,7 +57,7 @@ struct Camera: View {
                         }.yellowSave().disabled(!locked)
                     } else if let amount = candidate {
                         Button("Save \(store.data.level-amount) fl oz") { save(amount) }.yellowSave()
-                        Button("Scan again") { candidate = nil; paused = true; retryCount = 4 }
+                        Button("Scan again") { candidate = nil; paused = true; retryCount = 3 }
                     }
                 }.padding().background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 20))
                     .padding(.horizontal).padding(.bottom, 106)
@@ -90,11 +91,14 @@ struct Camera: View {
         .onReceive(capture.$reading) { reading in
             if retryCount > 0 { retryCount -= 1; return }
             guard !finished, !calibrating, capture.ready, candidate == nil, phase == .active,
-                  let reading, reading.stable >= 4, let amount = reading.remaining,
-                  amount < store.data.level else { return }
-            if autoSave && !paused && reading.strong && amount > 0 && store.data.level-amount >= 2 {
-                save(amount)
-            } else {
+                  let reading, let current = reading.remaining, current < store.data.level else { return }
+            if autoSave && !paused && reading.strong && current > 0 && store.data.level-current >= 2 {
+                if reading.stable >= 4 { save(current) }
+                else if Date().timeIntervalSince(began) > 2, let amount = reading.suggestion, amount < store.data.level {
+                    candidate = amount
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            } else if let amount = reading.suggestion, amount < store.data.level {
                 candidate = amount
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
@@ -104,8 +108,8 @@ struct Camera: View {
 
     private var locked: Bool {
         guard let r = capture.reading else { return false }
-        if calibrating { return r.tracked >= 4 }
-        return r.stable >= 4 && r.remaining != nil
+        if calibrating { return r.tracked >= 3 }
+        return r.suggestion != nil
     }
 
     private var instruction: String {
@@ -154,7 +158,7 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
                 self.clearOutline?.cancel()
                 self.displayReading = frame
                 self.clearOutline = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(650))
+                    try? await Task.sleep(for: .milliseconds(850))
                     if !Task.isCancelled { self?.displayReading = nil; self?.reading = nil }
                 }
             }
@@ -193,6 +197,10 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
                 session.addOutput(video)
                 if let connection = video.connection(with: .video), connection.isVideoRotationAngleSupported(0) {
                     connection.videoRotationAngle = 0
+                    if connection.isVideoStabilizationSupported,
+                       device.activeFormat.isVideoStabilizationModeSupported(.standard) {
+                        connection.preferredVideoStabilizationMode = .standard
+                    }
                 }
             }
             session.commitConfiguration()
