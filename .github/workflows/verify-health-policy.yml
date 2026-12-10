@@ -1,0 +1,28 @@
+name: Verify Health sync policy
+on:
+  push:
+    branches: [verify-health-delete-policy]
+jobs:
+  policy:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise journal persistence and pending operations
+        run: |
+          echo 'import Foundation' > /tmp/check.swift
+          sed -n '/^struct Drink:/,/^@MainActor/{ /^@MainActor/!p; }' Waterline/Store.swift >> /tmp/check.swift
+          cat >> /tmp/check.swift <<'SWIFT'
+          let original = UUID()
+          var j = Journal()
+          j.recordDeletion(original)
+          precondition(j.pendingHealthDeletes == nil)
+          for _ in 0..<5 { j.drinks.append(Drink(date:.now, ounces:4)) }
+          j = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(j))
+          j.sync = true
+          precondition(j.pendingHealthDeletes == nil && j.drinks.filter{$0.uploaded<$0.version}.count == 5)
+          let explicit = j.drinks.removeLast().id
+          j.recordDeletion(explicit)
+          precondition(j.pendingHealthDeletes == [explicit])
+          print("Offline delete, five pending uploads, legacy journal, and explicit synced deletion passed")
+          SWIFT
+          swift /tmp/check.swift
