@@ -361,7 +361,7 @@ struct ReminderCard:View {
     @ObservedObject var store:Store
     @State var enabled=UserDefaults.standard.bool(forKey:"reminderEnabled")
     @State var hours=String(UserDefaults.standard.object(forKey:"reminderHours") as? Int ?? 2)
-    @State var start=Calendar.current.startOfDay(for:.now).addingTimeInterval(Double(UserDefaults.standard.object(forKey:"reminderMinute") as? Int ?? 540)*60)
+    @State var start=Self.time(UserDefaults.standard.object(forKey:"reminderMinute") as? Int ?? 540)
     @State var stop=UserDefaults.standard.object(forKey:"reminderStop") as? Bool ?? true
     @Environment(\.scenePhase) private var phase
     @State private var permission:UNAuthorizationStatus = .notDetermined
@@ -374,7 +374,31 @@ struct ReminderCard:View {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
         await refreshPermission()
     }
-    @State private var showTimePicker=false
+    @State private var editingTime:String?
+    private static func minute(_ date:Date)->Int {
+        Calendar.current.component(.hour,from:date)*60+Calendar.current.component(.minute,from:date)
+    }
+    private static func time(_ minute:Int)->Date {
+        Calendar.current.date(bySettingHour:minute/60,minute:minute%60,second:0,of:.now) ?? .now
+    }
+    @State private var endTime=Self.time(UserDefaults.standard.object(forKey:"reminderEndMinute") as? Int ?? max(1260,UserDefaults.standard.integer(forKey:"reminderMinute")))
+    private func reminderTimeField(_ name:String,selection:Binding<Date>)->some View {
+        VStack(alignment:.leading,spacing:6){
+            Text(name)
+            Button {editingTime=name} label:{
+                Text(selection.wrappedValue.formatted(date:.omitted,time:.shortened))
+                    .padding(.horizontal,10).frame(width:144,height:44,alignment:.leading)
+                    .overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(name)
+            .sheet(isPresented:Binding(get:{editingTime==name},set:{if !$0 && editingTime==name {editingTime=nil}})){
+                VStack {
+                    DatePicker(name,selection:selection,displayedComponents:.hourAndMinute).datePickerStyle(.wheel)
+                    Button("Done"){editingTime=nil}.buttonStyle(ActionStyle())
+                }.padding().presentationDetents([.height(300)])
+            }
+        }
+    }
     @State private var settingsPrompt=false
     @State var status=""
     var body:some View {VStack(alignment:.leading,spacing:12){
@@ -388,22 +412,8 @@ struct ReminderCard:View {
                 }
             }
         Group {
-        VStack(alignment:.leading,spacing:6){
-            Text("Start time")
-            Button {showTimePicker=true} label:{
-                Text(start.formatted(date:.omitted,time:.shortened))
-                    .padding(.horizontal,10).frame(width:144,height:44,alignment:.leading)
-                    .overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("Start time").accessibilityValue(start.formatted(date:.omitted,time:.shortened))
-            .sheet(isPresented:$showTimePicker){
-                VStack {
-                    DatePicker("Start time",selection:$start,displayedComponents:.hourAndMinute)
-                        .datePickerStyle(.wheel).labelsHidden()
-                    Button("Done"){showTimePicker=false}.buttonStyle(ActionStyle())
-                }.padding().presentationDetents([.height(300)])
-            }
-        }
+        reminderTimeField("Start time",selection:$start)
+        reminderTimeField("End time",selection:$endTime)
         VStack(alignment:.leading,spacing:6){Text("Repeat every (hours)");TextField("Hours",text:$hours).keyboardType(.numberPad).padding(12).overlay{RoundedRectangle(cornerRadius:10).stroke(muted.opacity(0.65))}}
         Toggle("Stop when I reach my daily goal",isOn:$stop)
         Button("Save reminders"){Task{await save()}}.buttonStyle(ActionStyle(background:enabled ? gold : Color.gray.opacity(0.25),foreground:enabled ? darkInk : muted))
@@ -415,6 +425,7 @@ struct ReminderCard:View {
         if !status.isEmpty{Text(status).foregroundStyle(muted)}
     }.toggleStyle(PrototypeCheckbox()).panelCard().task(id:phase){if phase == .active {await refreshPermission()}}}
     @MainActor func save() async {
+        guard Self.minute(endTime)>=Self.minute(start) else {status="Choose an end time at or after the start time.";return}
         guard let interval=Int(hours),(1...24).contains(interval) else {status="Enter an interval from 1 to 24 hours.";return}
         if enabled {
             await refreshPermission()
@@ -424,6 +435,7 @@ struct ReminderCard:View {
         let defaults=UserDefaults.standard, c=Calendar.current
         defaults.set(enabled,forKey:"reminderEnabled");defaults.set(interval,forKey:"reminderHours")
         defaults.set(c.component(.hour,from:start)*60+c.component(.minute,from:start),forKey:"reminderMinute")
+        defaults.set(Self.minute(endTime),forKey:"reminderEndMinute")
         defaults.set(stop,forKey:"reminderStop")
         await scheduleReminders(store.data)
         let pending=await UNUserNotificationCenter.current().pendingNotificationRequests()
@@ -440,7 +452,10 @@ struct ReminderCard:View {
     guard defaults.bool(forKey:"reminderEnabled") else{return}
     let start=defaults.integer(forKey:"reminderMinute"),step=max(1,defaults.integer(forKey:"reminderHours"))*60
     let skipToday=defaults.bool(forKey:"reminderStop") && journal.drinks.filter{c.isDateInToday($0.date)}.reduce(0){$0+$1.ounces}>=journal.goal
-    for minute in stride(from:start,to:1440,by:step){
+    let end=defaults.object(forKey:"reminderEndMinute") as? Int ?? max(start,1260)
+    var slots=Array(stride(from:start,through:end,by:step))
+    if slots.last != end {slots.append(end)}
+    for minute in slots{
         guard !Task.isCancelled else{return}
         let time=DateComponents(hour:minute/60,minute:minute%60)
         let content=UNMutableNotificationContent();content.title="Waterline";content.body="Time for a drink of water.";content.sound = .default
