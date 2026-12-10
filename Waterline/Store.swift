@@ -81,7 +81,6 @@ struct Journal: Codable {
         guard remaining >= 0, remaining < data.level else {return false}
         guard beginDrink() else{return false}
         guard commit({ $0.freeDrinkUsed=true; $0.drinks.append(Drink(date:.now,ounces:$0.level-remaining,fill:$0.fill)); $0.level=remaining; $0.scanHint=scanHint }) else {return false}
-        offerRequested = !membership.active
         Task { await flush() }
         return true
     }
