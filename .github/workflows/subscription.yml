@@ -1,0 +1,15 @@
+name: Configure Waterline monthly subscription
+on:
+  push:
+    branches: [configure-monthly-subscription]
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install 'PyJWT[crypto]' requests
+      - run: python configure.py
+        env:
+          KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          KID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
