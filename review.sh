@@ -8,21 +8,11 @@ python3 - <<'PY'
 from pathlib import Path
 p=Path('Waterline/Waterline.swift')
 s=p.read_text()
-anchor='struct Home: View {'
-assert anchor in s
-s='import StoreKitTest\n'+s.replace(anchor,anchor+'''
-    @State private var captureSession: SKTestSession?
-''')
 anchor='}.font(.system(size:16)).background(page)'
 assert anchor in s
 s=s.replace(anchor,'''}
         .task {
-            do {
-                let session = try SKTestSession(configurationFileNamed: "Waterline")
-                session.clearTransactions()
-                captureSession = session
-                store.offerRequested = true
-            } catch { print("Capture setup failed: ", error) }
+            store.offerRequested = true
         }.font(.system(size:16)).background(page)''',1)
 p.write_text(s)
 PY
