@@ -50,6 +50,61 @@ enum BottleBoundary {
         let score: Double
     }
 
+    // Find the long, nearly vertical walls of a centered transparent vessel.
+    // Coordinates are normalized to the 512-row portrait analysis frame.
+    static func walls(_ light: [UInt8], w: Int, h: Int) -> Shape? {
+        guard h == 512, w >= 160, light.count == w*h else { return nil }
+        struct Line {
+            let x: Int
+            let slope: Int
+            let score: Int
+            func at(_ y: Int) -> Int { x+(y-284)*slope/240 }
+        }
+        func contrast(_ x: Int, _ y: Int) -> Int {
+            guard x >= 3, x < w-3 else { return 0 }
+            let p = y*w+x
+            return min(45, abs(Int(light[p-2])-Int(light[p+2])))
+        }
+        func find(_ sign: Int) -> Line? {
+            var best: Line?
+            for distance in 18..<min(122,w/2-4) {
+                let x = w/2+sign*distance
+                for slope in -22...22 {
+                    var score = 0
+                    for y in stride(from: 164, to: 404, by: 2) {
+                        score += contrast(x+(y-284)*slope/240,y)
+                    }
+                    if score > (best?.score ?? 2200) { best = Line(x: x, slope: slope, score: score) }
+                }
+            }
+            return best
+        }
+        guard let l = find(-1), let r = find(1), abs(l.x+r.x-w) < w/5,
+              abs(l.slope+r.slope) < 23, abs(l.slope-r.slope) <= 30 else { return nil }
+        func supported(_ y: Int) -> Bool {
+            var a = 0, b = 0
+            for row in y..<(y+16) {
+                a += contrast(l.at(row),row)
+                b += contrast(r.at(row),row)
+            }
+            return min(a,b) > 16*11
+        }
+        guard supported(244) else { return nil }
+        var top = 244, bottom = 244
+        while top > 28 && (supported(top-8) || supported(top-16) || supported(top-24)) { top -= 8 }
+        while bottom < 468 && (supported(bottom+8) || supported(bottom+16) || supported(bottom+24)) { bottom += 8 }
+        top += 8
+        bottom += 8
+        guard bottom-top >= 180, top > 20, bottom < 492,
+              (r.x-l.x)*10 < (bottom-top)*7 else { return nil }
+        let left = (0..<h).map { l.at($0) }
+        let right = (0..<h).map { r.at($0) }
+        for y in [top,bottom] {
+            guard left[y] > 3, right[y] < w-4, right[y]-left[y] > 30 else { return nil }
+        }
+        return Shape(top: top, bottom: bottom, left: left, right: right, score: 0)
+    }
+
     static func median(_ values: [Int]) -> Int { values.sorted()[values.count/2] }
 
     // Arrays use top-down coordinates. Fit a body from many rows before
@@ -188,12 +243,29 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
             return shapes.max { $0.score < $1.score }
         }
-        var shape = try locate(image)
-        if shape == nil {
+        let walls = BottleBoundary.walls(light, w: w, h: h)
+        var shape = try? locate(image)
+        if shape == nil && walls == nil {
             let enhanced = image.applyingFilter("CIColorControls", parameters: ["inputContrast": 1.55])
-            shape = try locate(enhanced)
+            shape = try? locate(enhanced)
         }
+        // If Vision found the lid alone, or the walls include a large cap,
+        // measure just the supported body. Never auto-log from walls alone.
+        let vision = shape
+        if let walls, let mask = shape {
+            let y = (walls.top+walls.bottom)/2
+            if y < mask.top || y > mask.bottom ||
+               abs(mask.left[y]-walls.left[y]) + abs(mask.right[y]-walls.right[y]) < w/7 {
+                shape = walls
+            }
+        } else if shape == nil { shape = walls }
         guard let shape else { return nil }
+        let bodyOnly = shape.score == 0
+        let backedByMask = vision.map { mask in
+            let y = (shape.top+shape.bottom)/2
+            return y >= mask.top && y <= mask.bottom &&
+                abs(mask.left[y]-shape.left[y])+abs(mask.right[y]-shape.right[y]) < w/12
+        } ?? false
         let top = shape.top, bottom = shape.bottom
         let left = shape.left, right = shape.right
         let height = bottom-top, mid = (top+bottom)/2
@@ -224,7 +296,9 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             zip(ref.widths,widths).reduce(0.0) { $0 + abs($1.0-$1.1) } < 6
         } ?? false
         let ref = matches ? reference : nil
-        let shoulder = (5...30).first { widths[$0] > 0.88 } ?? 12
+        let shoulder = bodyOnly ? 0 : ((5...35).first { i in
+            widths[i..<(i+7)].allSatisfy { $0 > 0.94 }
+        } ?? 12)
         let full = ref?.full ?? shoulder
         let profile = BottleReference(capacity: capacity, aspect: aspect, widths: widths, edges: edges, full: full)
         var scores = edges
@@ -235,9 +309,19 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 scores[i] = max(0, edges[i]-fixed)
             }
         }
-        let peak = BottleMath.peak(scores)
+        var peak = BottleMath.peak(scores)
+        // Two similarly prominent transitions may be the front and back
+        // of the water surface. Only suggest their midpoint for review.
+        if peak == nil, bodyOnly, let first = scores.indices.max(by: { scores[$0] < scores[$1] }),
+           scores[first] > 25 {
+            let others = scores.indices.filter { abs($0-first) > 5 }
+            if let second = others.max(by: { scores[$0] < scores[$1] }),
+               abs(second-first) <= 16, scores[second] > scores[first]*0.88 {
+                peak = ((first+second)/2, false)
+            }
+        }
         let remaining = peak.map { BottleMath.ounces(ref?.widths ?? widths, full: full, surface: $0.0, capacity: capacity) }
-        let strong = peak?.1 == true && matches
+        let strong = peak?.1 == true && matches && backedByMask
         var stable = 1, tracked = 1
         var outline = a + Array(b.reversed())
         if let prior = previous, abs(prior.profile.aspect-aspect) < 0.04,
