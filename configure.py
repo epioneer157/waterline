@@ -20,20 +20,38 @@ pid="com.epioneer.waterline.monthly"
 sub=next((v for v in subs if v["attributes"]["productId"]==pid),None) or create("subscriptions",dict(name="Waterline Monthly",productId=pid),{"group":group})
 sid=sub["id"]; base="/v1/subscriptions/"+sid; subrel=rel("subscriptions",sid)
 print("Subscription attributes",sub["attributes"])
-if not rows("/v1/subscriptionGroups/"+g["id"]+"/subscriptionGroupLocalizations"):
-    create("subscriptionGroupLocalizations",dict(name="Waterline",locale="en-US"),{"subscriptionGroup":group})
-if not rows(base+"/subscriptionLocalizations"):
-    create("subscriptionLocalizations",dict(name="Waterline Monthly",description="Log drinks by photo or by adjusting your bottle level.",locale="en-US"),{"subscription":subrel})
-points=rows(base+"/pricePoints",**{"filter[territory]":"USA","limit":8000})
-point=next(v for v in points if Decimal(v["attributes"]["customerPrice"])==Decimal("1.99"))
-us=rel("territories","USA")
-if not rows(base+"/prices",**{"filter[territory]":"USA"}):
-    create("subscriptionPrices",{},{"subscription":subrel,"subscriptionPricePoint":rel("subscriptionPricePoints",point["id"]),"territory":us})
-avail=s.get("https://api.appstoreconnect.apple.com"+base+"/subscriptionAvailability")
-if avail.status_code==404 or (avail.ok and not avail.json().get("data")):
-    create("subscriptionAvailabilities",{"availableInNewTerritories":False},{"subscription":subrel,"availableTerritories":{"data":[us["data"]]}})
-elif not avail.ok: raise RuntimeError(avail.text)
-if not rows(base+"/introductoryOffers",**{"filter[territory]":"USA"}):
-    create("subscriptionIntroductoryOffers",dict(startDate=datetime.datetime.now(datetime.timezone.utc).date().isoformat(),duration="ONE_WEEK",offerMode="FREE_TRIAL",numberOfPeriods=1),{"subscription":subrel,"territory":us})
+try:
+    if not rows("/v1/subscriptionGroups/"+g["id"]+"/subscriptionGroupLocalizations"):
+        create("subscriptionGroupLocalizations",dict(name="Waterline",locale="en-US"),{"subscriptionGroup":group})
+except Exception as e: print("Catalog step 0",e)
+try:
+    if not rows(base+"/subscriptionLocalizations"):
+        create("subscriptionLocalizations",dict(name="Waterline Monthly",description="Log drinks by photo or by adjusting your bottle level.",locale="en-US"),{"subscription":subrel})
+except Exception as e: print("Catalog step 1",e)
+try:
+    points=rows(base+"/pricePoints",**{"filter[territory]":"USA","limit":8000})
+except Exception as e: print("Catalog step 2",e)
+try:
+    point=next(v for v in points if Decimal(v["attributes"]["customerPrice"])==Decimal("1.99"))
+except Exception as e: print("Catalog step 3",e)
+try:
+    us=rel("territories","USA")
+except Exception as e: print("Catalog step 4",e)
+try:
+    if not rows(base+"/prices",**{"filter[territory]":"USA"}):
+        create("subscriptionPrices",{},{"subscription":subrel,"subscriptionPricePoint":rel("subscriptionPricePoints",point["id"]),"territory":us})
+except Exception as e: print("Catalog step 5",e)
+try:
+    avail=s.get("https://api.appstoreconnect.apple.com"+base+"/subscriptionAvailability")
+except Exception as e: print("Catalog step 6",e)
+try:
+    if avail.status_code==404 or (avail.ok and not avail.json().get("data")):
+        create("subscriptionAvailabilities",{"availableInNewTerritories":False},{"subscription":subrel,"availableTerritories":{"data":[us["data"]]}})
+    elif not avail.ok: raise RuntimeError(avail.text)
+except Exception as e: print("Catalog step 7",e)
+try:
+    if not rows(base+"/introductoryOffers",**{"filter[territory]":"USA"}):
+        create("subscriptionIntroductoryOffers",dict(startDate=datetime.datetime.now(datetime.timezone.utc).date().isoformat(),duration="ONE_WEEK",offerMode="FREE_TRIAL",numberOfPeriods=1),{"subscription":subrel,"territory":us})
+except Exception as e: print("Catalog step 8",e)
 print("Subscription",sid,"state",req("GET",base)["data"]["attributes"]["state"])
 print("US prices",len(rows(base+"/prices",**{"filter[territory]":"USA"})),"offers",[v["attributes"] for v in rows(base+"/introductoryOffers",**{"filter[territory]":"USA"})])
