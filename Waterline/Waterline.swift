@@ -29,7 +29,17 @@ extension View {
     func panelCard()->some View {padding(21).frame(maxWidth:.infinity,alignment:.leading).background(card,in:RoundedRectangle(cornerRadius:20))}
     func panelTitle()->some View {font(.system(size:20,weight:.bold))}
 }
+final class ReminderPresentation: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
+        UNUserNotificationCenter.current().delegate=self
+        return true
+    }
+    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completion:@escaping (UNNotificationPresentationOptions)->Void){
+        completion([.banner,.list,.sound])
+    }
+}
 @main struct WaterlineApp: App {
+    @UIApplicationDelegateAdaptor(ReminderPresentation.self) private var reminderPresentation
     @StateObject var store=Store()
     @Environment(\.scenePhase) var phase
     var body: some Scene {
@@ -400,7 +410,11 @@ struct ReminderCard:View {
         defaults.set(enabled,forKey:"reminderEnabled");defaults.set(interval,forKey:"reminderHours")
         defaults.set(c.component(.hour,from:start)*60+c.component(.minute,from:start),forKey:"reminderMinute")
         defaults.set(stop,forKey:"reminderStop")
-        await scheduleReminders(store.data);status=enabled ? "Reminders saved." : "Reminders turned off."
+        await scheduleReminders(store.data)
+        let pending=await UNUserNotificationCenter.current().pendingNotificationRequests()
+        let next=pending.filter{$0.identifier.hasPrefix("waterline.")}.compactMap{($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()}.min()
+        if let next {status="Next reminder: " + next.formatted(date:.abbreviated,time:.shortened)}
+        else {status="No reminder is scheduled. Save again to retry."}
     }
 }
 @MainActor func scheduleReminders(_ journal:Journal) async {
