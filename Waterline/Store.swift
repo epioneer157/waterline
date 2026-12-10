@@ -35,6 +35,21 @@ struct Journal: Codable {
     var freeDrinkUsed:Bool?
     var setup = false
     var scanHint: ScanHint?
+
+    var consumedThisFill: Int {
+        drinks.lazy.filter { $0.fill == self.fill }.reduce(0) { $0 + $1.ounces }
+    }
+    mutating func reconcileLevel() {
+        let expected = max(0, capacity - consumedThisFill)
+        if level != expected { level = expected; scanHint = nil }
+    }
+    mutating func setCapacity(_ ounces: Int, newFill: Bool) {
+        if newFill { fill = UUID() }
+        capacity = ounces
+        scanHint = nil
+        setup = true
+        reconcileLevel()
+    }
 }
 @MainActor final class Store: ObservableObject {
     @Published private(set) var data = Journal()
@@ -56,7 +71,7 @@ struct Journal: Codable {
     init() {
         file = URL.applicationSupportDirectory.appending(path: "Waterline", directoryHint: .isDirectory).appending(path: "journal.json")
         if FileManager.default.fileExists(atPath:file.path) {
-            do { data = try JSONDecoder().decode(Journal.self, from: Data(contentsOf:file)) }
+            do { data = try JSONDecoder().decode(Journal.self, from: Data(contentsOf:file)); data.reconcileLevel() }
             catch { readable = false; message = "Your journal could not be opened. Your saved file has been preserved." }
         }
     }
@@ -64,6 +79,7 @@ struct Journal: Codable {
         guard readable else { return false }
         var draft = data
         change(&draft)
+        draft.reconcileLevel()
         do {
             var directory = file.deletingLastPathComponent()
             try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
@@ -75,7 +91,17 @@ struct Journal: Codable {
             return true
         } catch { message = "Could not save on this iPhone: " + error.localizedDescription; return false }
     }
-    func refill(_ ounces:Int){ commit { $0.capacity=ounces; $0.level=ounces; $0.fill=UUID(); $0.scanHint=nil; $0.setup=true } }
+    func checkLevel() {
+        if data.level != max(0, data.capacity - data.consumedThisFill) { commit { _ in } }
+    }
+    func refill(_ ounces:Int) { commit { $0.setCapacity(ounces, newFill: true) } }
+    func correctCapacity(_ ounces:Int) {
+        guard ounces >= data.consumedThisFill else {
+            message = "This fill already has \(data.consumedThisFill) fl oz logged. Check the drinks or start a new refill."
+            return
+        }
+        commit { $0.setCapacity(ounces, newFill: false) }
+    }
     func goal(_ ounces:Int){ commit { $0.goal=ounces } }
     @discardableResult func log(_ remaining:Int, scanHint:ScanHint? = nil)->Bool {
         guard remaining >= 0, remaining < data.level else {return false}
