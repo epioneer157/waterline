@@ -283,7 +283,7 @@ struct Home: View {
             Text(store.healthStatus ?? "Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
         }.toggleStyle(PrototypeCheckbox()).panelCard()
         ReminderCard(store:store)
-        Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle()).padding(21).background(.white,in:RoundedRectangle(cornerRadius:20))
+        Button("Restore drinks from Apple Health"){Task{await store.restore()}}.buttonStyle(ActionStyle()).panelCard()
     }}
     var calendar:some View {VStack(spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Daily goal").panelTitle()
