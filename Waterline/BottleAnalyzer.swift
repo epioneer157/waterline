@@ -19,10 +19,21 @@ struct BottleReading {
     let strong: Bool
     let matches: Bool
     let tracked: Int
+    let suggestion: Int?
     let stable: Int
 }
 
 enum BottleMath {
+    // A preview can tolerate rounding noise. Require support for the newest
+    // estimate and never average two distinct candidate surfaces.
+    static func suggestion(_ recent: [Int], capacity: Int) -> Int? {
+        guard let latest = recent.last else { return nil }
+        let tolerance = min(3, max(1, capacity/25))
+        let group = recent.filter { abs($0-latest) <= tolerance }.sorted()
+        guard group.count >= 2, group.count*2 > recent.count else { return nil }
+        return Int((Double(group.reduce(0,+))/Double(group.count)).rounded())
+    }
+
     // Integrate horizontal slices, assuming a circular cross section.
     static func ounces(_ widths: [Double], full: Int, surface: Int, capacity: Int) -> Int {
         func volume(_ start: Int) -> Double {
@@ -185,6 +196,9 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let context = CIContext()
     private let worker = DispatchQueue(label: "waterline.vision", qos: .userInitiated)
     private var last = -Double.infinity
+    private var samples: [(time: Double, amount: Int)] = []
+    private var lastSeen = -Double.infinity
+    private var missed = false
     private var previous: BottleReading?
     private let capacity: Int
     private let reference: BottleReference?
@@ -201,11 +215,12 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
-        guard time - last > 0.24, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if time - last > 1.5 { previous = nil }
+        guard time - last > 0.14, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if time - lastSeen > 0.85 { previous = nil; samples.removeAll() }
         last = time
         let result = autoreleasepool { try? analyze(CIImage(cvPixelBuffer: buffer).oriented(.right)) }
-        previous = result
+        missed = result == nil
+        if let result { previous = result; lastSeen = time }
         DispatchQueue.main.async { self.receive(result) }
     }
 
@@ -324,17 +339,24 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let strong = peak?.1 == true && matches && backedByMask
         var stable = 1, tracked = 1
         var outline = a + Array(b.reversed())
-        if let prior = previous, abs(prior.profile.aspect-aspect) < 0.04,
+        if let prior = previous, abs(prior.profile.aspect-aspect) < 0.065,
            abs(prior.outline[50].x-a[50].x) < 16, abs(prior.outline[50].y-a[50].y) < 16,
            abs(prior.outline[0].y-a[0].y) < 18, abs(prior.outline[99].y-a[99].y) < 18 {
-            tracked = prior.tracked+1
+            tracked = missed ? 1 : prior.tracked+1
             for i in outline.indices {
                 let old = prior.outline[i], new = outline[i]
-                outline[i] = CGPoint(x: old.x*0.35 + new.x*0.65, y: old.y*0.35 + new.y*0.65)
+                let delta = max(abs(new.x-old.x), abs(new.y-old.y))
+                let weight: CGFloat = delta < 1.5 ? 0 : (delta < 7 ? 0.24 : 0.68)
+                outline[i] = CGPoint(x: old.x+(new.x-old.x)*weight, y: old.y+(new.y-old.y)*weight)
             }
-            if prior.remaining == remaining && prior.strong == strong { stable = prior.stable+1 }
-        }
+            if !missed && abs(prior.profile.aspect-aspect) < 0.04 && prior.remaining == remaining && prior.strong == strong {
+                stable = prior.stable+1
+            }
+        } else { samples.removeAll() }
+        samples.removeAll { last-$0.time > 1.3 }
+        if let remaining { samples.append((last, remaining)) }
+        let suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.suffix(3).map { $0.amount }, capacity: capacity)
         return BottleReading(outline: outline, size: CGSize(width: w, height: h),
-                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, stable: stable)
+                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable)
     }
 }
