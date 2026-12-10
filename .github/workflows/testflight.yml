@@ -1,7 +1,7 @@
 name: Waterline TestFlight
 on:
   push:
-    branches: [main]
+    branches: [automatic-scanning]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,7 +16,8 @@ jobs:
           xcodegen generate
       - name: Compile simulator app
         run: xcodebuild -project Waterline.xcodeproj -scheme Waterline -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-      - name: Archive and upload to TestFlight
+      - if: github.event_name == 'workflow_dispatch'
+        name: Archive and upload to TestFlight
         env:
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER: ${{ secrets.ASC_ISSUER_ID }}
