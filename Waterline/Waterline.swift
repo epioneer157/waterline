@@ -56,6 +56,8 @@ enum Panel: Identifiable {
     var id:String { switch self {case .refill:"refill";case .edit(let d):d.id.uuidString} }
 }
 struct Home: View {
+    @Environment(\.colorScheme) private var colorScheme
+    private var statusBarBackground: Color { colorScheme == .dark ? page : .white }
     @EnvironmentObject var store:Store
     @State var panel:Panel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -93,7 +95,7 @@ struct Home: View {
                     }
                 }.padding(.horizontal,18).padding(.top,28).padding(.bottom,30).frame(maxWidth:500).frame(maxWidth:.infinity)
             }.scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge:.top,spacing:0){Color.white.frame(height:1).background(Color.white.ignoresSafeArea(edges:.top)).environment(\.colorScheme,.light)}
+            .safeAreaInset(edge:.top,spacing:0){statusBarBackground.frame(height:1).background(statusBarBackground.ignoresSafeArea(edges:.top))}
 
             HStack(spacing:0){
                 ForEach(0..<3,id:\.self){i in
