@@ -46,7 +46,7 @@ final class ReminderPresentation: NSObject, UIApplicationDelegate, UNUserNotific
         WindowGroup { Home().environmentObject(store).tint(.teal)
             .task {await store.membership.observe()}
             .task {await store.flush()}
-            .onChange(of:phase){ _,p in if p == .active {Task {await store.flush()}} }
+            .onChange(of:phase){ _,p in if p == .active {store.checkLevel();Task {await store.flush()}} }
             .alert("Waterline",isPresented:Binding(get:{store.message != nil},set:{if !$0 {store.message=nil}})){Button("OK"){store.message=nil}} message:{Text(store.message ?? "")}
         }
     }
@@ -175,7 +175,11 @@ struct Home: View {
             }.panelCard()
         }else if let panel {
             switch panel {
-            case .refill: QuantityPicker(title:"Refill your bottle?",detail:"\(store.data.level) fl oz remaining",initial:store.data.capacity,choices:[8,16,24,32,64],save:"Confirm refill",action:{store.refill($0);manual=nil},close:{self.panel=nil})
+            case .refill: QuantityPicker(initial:store.data.capacity, consumed:store.data.consumedThisFill, choices:[8,16,24,32,64], action:{ amount, newFill in
+                if newFill { store.refill(amount) } else { store.correctCapacity(amount) }
+                manual=nil
+                recentScan=nil
+            },close:{self.panel=nil})
             case .edit(let d): EditDrink(drink:d,close:{self.panel=nil})
             }
         }
@@ -347,20 +351,31 @@ struct Bottle:View, Animatable {
 }
 struct QuantityPicker:View{
     
-    let title:String,detail:String,initial:Int,choices:[Int],save:String,action:(Int)->Void
+    let initial:Int, consumed:Int, choices:[Int], action:(Int,Bool)->Void
     let close:()->Void
     @State var text=""
     @State var picking=false
     @State var custom=false
     var body:some View {VStack(alignment:.leading,spacing:12){
-        Text(title).panelTitle();Text(detail).foregroundStyle(muted);Text("Refill to")
+        Text("Bottle capacity").panelTitle()
+        Text("\(consumed) fl oz logged since your last refill").foregroundStyle(muted)
         Button("\(text) fl oz"){picking.toggle()}.buttonStyle(ActionStyle())
         if picking {LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]){
             ForEach(choices,id:\.self){n in Button("\(n) fl oz"){text=String(n);custom=false;picking=false}}
-            Button("Other"){custom=true}
+            Button("Other"){custom=true;picking=false}
         }.buttonStyle(ActionStyle(background:teal,foreground:card))}
         if custom {TextField("Capacity (fl oz)",text:$text).keyboardType(.numberPad).textFieldStyle(.roundedBorder)}
-        Button(save){if let n=Int(text){action(n);close()}}.buttonStyle(ActionStyle(background:teal,foreground:card)).disabled(!(1...1000).contains(Int(text) ?? 0))
+        if let n = Int(text), (1...1000).contains(n) {
+            if n != initial {
+                if n >= consumed {
+                    Text("\(n-consumed) of \(n) fl oz will remain.").foregroundStyle(muted)
+                    Button("Save bottle size"){action(n,false);close()}.yellowSave()
+                } else {
+                    Text("Size must cover the \(consumed) fl oz already logged. You can still start a new refill.").foregroundStyle(muted)
+                }
+            }
+            Button("Refill to \(n) fl oz"){action(n,true);close()}.buttonStyle(ActionStyle(background:teal,foreground:card))
+        }
         Button("Cancel"){close()}.buttonStyle(ActionStyle())
     }.panelCard().foregroundStyle(ink).onAppear{text=String(initial)}}
 }
