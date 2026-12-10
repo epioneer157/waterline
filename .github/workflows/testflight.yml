@@ -48,6 +48,15 @@ jobs:
               for x in 0..<w { mask[y*w+x] = 0 }
           }
           precondition(fit(mask) == nil)
+          var clear = empty
+          for y in 156...428 where !(335...347).contains(y) {
+              let l = 81+(y-284)*9/240
+              let r = 205-(y-284)*16/240
+              for x in l...r { clear[y*w+x] = 180 }
+          }
+          let walls = BottleBoundary.walls(clear, w:w, h:h)!
+          precondition(abs(walls.top-156) <= 16 && abs(walls.bottom-428) <= 16)
+          precondition(BottleBoundary.walls(empty, w:w, h:h) == nil)
           print("Boundary tests passed")
           let cylinder = Array(repeating: 1.0, count: 100)
           func ounces(_ i: Int) -> Int {
