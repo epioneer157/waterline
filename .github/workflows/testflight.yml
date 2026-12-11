@@ -14,6 +14,8 @@ jobs:
         run: |
           cat Waterline/LevelTracker.swift Tests/LevelTrackerChecks.swift > "$RUNNER_TEMP/hold.swift"
           xcrun swift "$RUNNER_TEMP/hold.swift"
+          cat Waterline/SurfaceMotion.swift Tests/SurfaceMotionChecks.swift > "$RUNNER_TEMP/motion.swift"
+          xcrun swift "$RUNNER_TEMP/motion.swift"
       - name: Check measurement math and compatibility
         run: |
           sed '/^final class BottleAnalyzer/,$d' Waterline/BottleAnalyzer.swift > "$RUNNER_TEMP/check.swift"

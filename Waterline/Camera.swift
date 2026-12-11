@@ -41,6 +41,7 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private var guide = Guide(size:.zero)
     private var last = -Double.infinity
     private var tracker = LevelTracker()
+    private var motion = SurfaceMotion()
 
     @MainActor func start(_ size: CGSize) async {
         let allowed = await AVCaptureDevice.requestAccess(for:.video)
@@ -67,6 +68,7 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     func running(_ live: Bool) {
         queue.async { [self] in
             tracker = LevelTracker()
+            motion = SurfaceMotion()
             last = -Double.infinity
             if live { session.startRunning() } else { session.stopRunning() }
         }
@@ -95,7 +97,25 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let top = row(guide.full), bottom = row(guide.bottom)
         let step = Int(guide.width * scale * 0.08)
         guard step > 0, top >= 5, bottom < h-5, bottom-top > 32, step*4 < w/2 else { return nil }
-        var best = 9, winner: Int?
+        var profile = [Int](repeating: 0, count: bottom-top)
+        var sides = [[Int]]()
+        if step*9+2 < w/2 {
+            for sign in [-1, 1] {
+                var side = [Int]()
+                side.reserveCapacity(bottom-top)
+                for y in top..<bottom {
+                    let center = y*stride + w/2
+                    let near = center + sign*step*8
+                    let far = center + sign*step*9
+                    var total = 0
+                    for dx in -2...2 {
+                        total += Int(pixels[near+dx]) + Int(pixels[far+dx])
+                    }
+                    side.append(total/10)
+                }
+                sides.append(side)
+            }
+        }
         for y in (top+8)..<(bottom-10) {
             var scores = [Int]()
             for i in -3...3 {
@@ -106,10 +126,10 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
                 }
                 scores.append(abs(contrast)/5)
             }
-            let score = scores.sorted()[2]
-            if score > best { best = score; winner = y }
+            profile[y-top] = scores.sorted()[2]
         }
-        return winner.map { (CGFloat(bottom-$0)/CGFloat(bottom-top), best) }
+        guard let selected = motion.select(scores: profile, sides: sides, time: last) else { return nil }
+        return (CGFloat(bottom-top-selected.row)/CGFloat(bottom-top), selected.strength)
     }
 }
 
