@@ -28,6 +28,7 @@ private struct Guide {
 }
 
 private struct Frame {
+    let signature: [Int]
     let image: CGImage
     let level: CGFloat?
 }
@@ -44,11 +45,28 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private var tracker = LevelTracker()
     private var motion = SurfaceMotion()
 
-    @MainActor func start(_ size: CGSize, prior: Double) async {
+    private var history = RidgeHistory()
+    private var historyKey = ""
+    private var signature: [Int] = []
+
+    func remember(_ frame: Frame, confirmed: CGFloat) {
+        guard let detected = frame.level else { return }
+        queue.async { [self] in
+            history.record(signature: frame.signature, detected: Double(detected), confirmed: Double(confirmed))
+            if let data = try? JSONEncoder().encode(history) {
+                UserDefaults.standard.set(data, forKey: historyKey)
+            }
+        }
+    }
+
+    @MainActor func start(_ size: CGSize, prior: Double, capacity: Int) async {
         let allowed = await AVCaptureDevice.requestAccess(for:.video)
         guard !Task.isCancelled else { return }
         guard allowed else { error = "Allow camera access in iPhone Settings."; return }
         queue.async { [self] in
+            historyKey = "waterline.correctedRidges.v1." + String(capacity)
+            if let data = UserDefaults.standard.data(forKey: historyKey),
+               let saved = try? JSONDecoder().decode(RidgeHistory.self, from: data) { history = saved }
             priorFraction = prior
             guide = Guide(size:size)
             session.sessionPreset = .hd1280x720
@@ -81,9 +99,11 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         last = now
         let ci = CIImage(cvPixelBuffer:buffer)
         guard let image = context.createCGImage(ci,from:ci.extent) else { return }
+        signature = []
         let sample = detect(buffer)
         let level = tracker.update(sample?.level, contrast: sample?.contrast ?? 0, at: now)
-        DispatchQueue.main.async { self.frame = Frame(image:image,level:level) }
+        let frame = Frame(signature: signature, image: image, level: level)
+        DispatchQueue.main.async { self.frame = frame }
     }
 
     // Score horizontal contrast across independent strips to suppress glare on one side.
@@ -127,6 +147,34 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let uvStride = hasChroma ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) : 0
         WLScoreSurfaceWithColor(uv, uvStride, pixels, stride, Int32(w), Int32(top), Int32(bottom), Int32(step),
                        priorFraction, &profile, &lockEvidence)
+        // Identify a similarly aligned cap by its normalized brightness pattern.
+        // Flat caps provide too little information for reliable identification.
+        let span = bottom-top
+        if top > span/9+3 {
+            var samples: [Int] = []
+            for row in 1...8 {
+                let y = top - row*span/80
+                for col in -1...1 {
+                    let index = y*stride + w/2 + col*step
+                    var sum = 0
+                    for dy in -1...1 {
+                        for dx in -1...1 { sum += Int(pixels[index+dy*stride+dx]) }
+                    }
+                    samples.append(sum/9)
+                }
+            }
+            if let lo = samples.min(), let hi = samples.max(), hi-lo >= 32 {
+                let mean = samples.reduce(0,+)/samples.count
+                signature = samples.map { $0-mean }
+                for level in history.repeatedRidges(signature: signature) {
+                    let center = Int((1-level)*Double(span))
+                    let radius = max(1,span/70)
+                    for row in max(0,center-radius)...min(span-1,center+radius) {
+                        profile[row] -= min(profile[row]/6, 10) * (radius+1-abs(row-center))/(radius+1)
+                    }
+                }
+            }
+        }
         guard let selected = motion.select(scores: profile, sides: sides, time: last) else { return nil }
         return (CGFloat(bottom-top-selected.row)/CGFloat(bottom-top), lockEvidence[selected.row] != 0 ? selected.strength : 0)
     }
@@ -182,6 +230,7 @@ struct GuidedCamera: View {
                         if let photo {
                             Button("Drank \(drank) oz") {
                                 guard !savedOnce, store.log(remaining) else { return }
+                                feed.remember(photo, confirmed: adjusted)
                                 savedOnce=true
                                 close()
                             }.yellowSave().disabled(drank == 0).opacity(drank == 0 ? 0.65 : 1)
@@ -199,7 +248,7 @@ struct GuidedCamera: View {
                     }.frame(height:76).padding(.horizontal,24).padding(.bottom,8)
                 }
             }.foregroundStyle(.white).tint(.white)
-            .task { await feed.start(proxy.size, prior: Double(store.data.level)/Double(max(1, store.data.capacity))) }
+            .task { await feed.start(proxy.size, prior: Double(store.data.level)/Double(max(1, store.data.capacity)), capacity: store.data.capacity) }
             .onDisappear { feed.running(false) }
         }.background(Color.black.ignoresSafeArea())
     }

@@ -30,7 +30,26 @@ static void checkColor(void) {
         else assert(colored[300-top]>scores[300-top] && colored[300-top]<=scores[300-top]+6);
     }
 }
+static void checkWalls(void) {
+    intptr_t withoutWalls=0;
+    for (int visible=0;visible<=1;++visible) {
+        for (int y=0;y<height;++y) {
+            for (int x=0;x<width;++x) {
+                int dx=abs(x-width/2);
+                int half=13-dx*dx/500;
+                int inside=dx<80;
+                pixels[y][x]=inside && abs(y-300)<=half ? 140 : 90;
+                if (visible && !inside) pixels[y][x]=30;
+            }
+        }
+        detect(1);
+        if (!visible) withoutWalls=scores[300-top];
+        else assert(scores[300-top]>withoutWalls && scores[300-top]<=withoutWalls+6);
+    }
+}
+
 int main(void) {
+    checkWalls();
     for(int tilt=-1;tilt<=1;tilt++) {
         memset(pixels,90,sizeof pixels);
         for(int x=0;x<width;x++) {

@@ -16,6 +16,8 @@ jobs:
           "$RUNNER_TEMP/surface"
           cat Waterline/LevelTracker.swift Tests/LevelTrackerChecks.swift > "$RUNNER_TEMP/hold.swift"
           xcrun swift "$RUNNER_TEMP/hold.swift"
+          cat Waterline/RidgeHistory.swift Tests/RidgeHistoryChecks.swift > "$RUNNER_TEMP/ridges.swift"
+          xcrun swift "$RUNNER_TEMP/ridges.swift"
           cat Waterline/SurfaceMotion.swift Tests/SurfaceMotionChecks.swift > "$RUNNER_TEMP/motion.swift"
           xcrun swift "$RUNNER_TEMP/motion.swift"
       - name: Check measurement math and compatibility
