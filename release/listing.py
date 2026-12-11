@@ -42,3 +42,28 @@ for v in versions:
             print('SET',ss['id'],ss['attributes'])
             for sc in api('appScreenshotSets/'+ss['id']+'/appScreenshots'):
                 print('SCREEN',sc['id'],sc['attributes']['fileName'])
+def resource(kind,attrs=None,rels=None,id=None):
+    d={'type':kind}
+    if id: d['id']=id
+    if attrs is not None: d['attributes']=attrs
+    if rels: d['relationships']={k:{'data':{'type':t,'id':v}} for k,(t,v) in rels.items()}
+    return {'data':d}
+target=next((v for v in versions if v['attributes']['versionString']=='1.1.0'),None)
+if not target:
+    target=api('appStoreVersions','POST',resource('appStoreVersions',{'platform':'IOS','versionString':'1.1.0','releaseType':versions[0]['attributes']['releaseType']},{'app':('apps',app)}))
+vid=target['id']
+print('RESULT version',vid,flush=True)
+loc,= [l for l in api('appStoreVersions/'+vid+'/appStoreVersionLocalizations') if l['attributes']['locale']=='en-US']
+description="""See how much you drank with a photo of your bottle. Set your bottle’s capacity, line up your clear bottle with the outline, and take a photo. Waterline places a yellow line where it sees the water surface and estimates how many ounces you drank since your last reading. Drag the line if it needs adjusting, then tap to save.
+
+You can also log a drink by sliding the water level on the bottle illustration. When you refill your bottle, tap Refill to start fresh.
+
+Follow your daily total, set a goal and reminders, and look back at past days on the calendar. Waterline processes bottle images on your iPhone. You can also choose to sync saved drinks with Apple Health."""
+whats="Measuring a drink with your camera is easier. Line up your bottle with the new outline and watch the yellow line follow the water surface. Take a photo, adjust the line if needed, and save your drink."
+api('appStoreVersionLocalizations/'+loc['id'],'PATCH',resource('appStoreVersionLocalizations',{'description':description,'whatsNew':whats},id=loc['id']))
+sets=api('appStoreVersionLocalizations/'+loc['id']+'/appScreenshotSets')
+for ss in sets:
+    for sc in api('appScreenshotSets/'+ss['id']+'/appScreenshots'):
+        a=sc['attributes']
+        print('RESULT shot',ss['id'],sc['id'],a['fileName'],a['imageAsset']['width'],a['imageAsset']['height'])
+print('RESULT builds',[(b['id'],b['attributes']['processingState'],b['attributes'].get('buildAudienceType')) for b in api('builds?filter[app]='+app+'&filter[version]=46')])
