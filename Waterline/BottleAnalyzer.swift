@@ -14,7 +14,36 @@ struct BottleReference: Codable {
     let full: Int
 }
 
+struct ReferenceCheck {
+    let accepted: Bool
+    let score: Int?
+    let reason: String
+    static func compare(_ saved: BottleReference?, capacity: Int, aspect: Double, widths: [Double]) -> Self {
+        guard let saved else { return Self(accepted: false, score: nil, reason: "No usable reference") }
+        guard saved.capacity == capacity else { return Self(accepted: false, score: nil, reason: "Capacity differs") }
+        guard saved.widths.count == 100, saved.edges.count == 100, widths.count == 100 else {
+            return Self(accepted: false, score: nil, reason: "Incomplete profile")
+        }
+        let ratio = abs(saved.aspect-aspect)
+        let shape = zip(saved.widths,widths).reduce(0.0) { $0 + abs($1.0-$1.1) }
+        let ok = ratio < 0.035 && shape < 6
+        let reason = ok ? "Profile matched" : (ratio >= 0.035 ? (shape >= 6 ? "Proportions and shape differ" : "Proportions differ") : "Shape differs")
+        // Similarity index, not a probability. The stricter of the two
+        // existing normalized gates determines the score.
+        let score = Int((100 / (1 + max(ratio/0.035,shape/6))).rounded())
+        return Self(accepted: ok, score: score, reason: reason)
+    }
+}
+
+struct ScanStill {
+    let image: CGImage
+    let boundary: [CGPoint]
+    let surface: Int
+    let check: ReferenceCheck
+}
+
 struct BottleReading {
+    var still: ScanStill? = nil
     let outline: [CGPoint]
     let size: CGSize
     let profile: BottleReference
@@ -205,6 +234,7 @@ enum BottleBoundary {
 
 final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let video = AVCaptureVideoDataOutput()
+    private let diagnosticMode: Bool
     private let context = CIContext()
     private let worker = DispatchQueue(label: "waterline.vision", qos: .userInitiated)
     private var last = -Double.infinity
@@ -231,8 +261,9 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let reference: BottleReference?
     private let receive: (BottleReading?) -> Void
 
-    init(capacity: Int, level: Int, reference: BottleReference?, receive: @escaping (BottleReading?) -> Void) {
+    init(capacity: Int, level: Int, reference: BottleReference?, diagnostics: Bool, receive: @escaping (BottleReading?) -> Void) {
         self.level = level
+        self.diagnosticMode = diagnostics
         self.capacity = capacity
         self.reference = reference
         self.receive = receive
@@ -376,11 +407,8 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
             edges[i] = contrasts.sorted()[3]
         }
-        let matches = reference.map { ref in
-            ref.capacity == capacity && abs(ref.aspect-aspect) < 0.035 &&
-            ref.widths.count == 100 && ref.edges.count == 100 &&
-            zip(ref.widths,widths).reduce(0.0) { $0 + abs($1.0-$1.1) } < 6
-        } ?? false
+        let check = ReferenceCheck.compare(reference, capacity: capacity, aspect: aspect, widths: widths)
+        let matches = check.accepted
         let ref = matches ? reference : nil
         let shoulder = bodyOnly ? 0 : ((5...35).first { i in
             widths[i..<(i+7)].allSatisfy { $0 > 0.94 }
@@ -462,7 +490,12 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         samples.removeAll { last-$0.time > 1.8 }
         if let remaining { samples.append((last, remaining)) }
         let suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.map { $0.amount }, capacity: capacity)
-        return BottleReading(outline: outline, size: CGSize(width: w, height: h),
+        var result = BottleReading(outline: outline, size: CGSize(width: w, height: h),
                              profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable, mode: followed ? "Tracking" : (backedByMask ? "Vision" : "Walls"), contrast: Int(scores.max() ?? 0))
+        if diagnosticMode, let suggestion, suggestion < level, let peak,
+           let still = context.createCGImage(image, from: CGRect(x: 0, y: 0, width: w, height: h)) {
+            result.still = ScanStill(image: still, boundary: a + Array(b.reversed()), surface: peak.0, check: check)
+        }
+        return result
     }
 }
