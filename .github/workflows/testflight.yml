@@ -1,7 +1,7 @@
 name: Waterline TestFlight
 on:
   push:
-    branches: [silhouette-camera]
+    branches: [app-store-1.1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -99,7 +99,6 @@ jobs:
           options="$RUNNER_TEMP/export.plist"
           /usr/bin/plutil -create xml1 "$options"
           /usr/bin/plutil -insert method -string app-store-connect "$options"
-          /usr/bin/plutil -insert testFlightInternalTestingOnly -bool YES "$options"
           /usr/bin/plutil -insert destination -string upload "$options"
           /usr/bin/plutil -insert teamID -string "$TEAM" "$options"
           if [[ -n "$DIST_P12" || -n "$APP_PROFILE" ]]; then
