@@ -26,6 +26,14 @@ jobs:
           precondition(BottleMath.suggestion([15, 15, 18, 18, 15], capacity: 32) == nil)
           precondition(BottleMath.suggestion([16, 16, 16, 16, 19], capacity: 32) == nil)
           precondition(BottleMath.suggestion([10, 10, 22], capacity: 32) == nil)
+          let same = ReferenceCheck.compare(restored, capacity: 32, aspect: 0.4, widths: widths)
+          precondition(same.accepted && same.score == 100)
+          precondition(!ReferenceCheck.compare(nil, capacity: 32, aspect: 0.4, widths: widths).accepted)
+          precondition(!ReferenceCheck.compare(restored, capacity: 64, aspect: 0.4, widths: widths).accepted)
+          precondition(!ReferenceCheck.compare(restored, capacity: 32, aspect: 0.45, widths: widths).accepted)
+          precondition(!ReferenceCheck.compare(restored, capacity: 32, aspect: 0.4, widths: Array(repeating: 0.91, count: 100)).accepted)
+          precondition(BottleMath.ounces(widths, full: 1, surface: 37, capacity: 32) == 20)
+          precondition(BottleMath.ounces(widths, full: 1, surface: 61, capacity: 32) == 12)
           SWIFT
           xcrun swift "$RUNNER_TEMP/check.swift"
       - name: Generate Xcode project
