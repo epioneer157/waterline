@@ -12,6 +12,24 @@ static int detect(double prior) {
     for (int i=1;i<bottom-top;i++) if (scores[i]>scores[best]) best=i;
     return top+best;
 }
+static void checkColor(void) {
+    enum { pitch=width+16 };
+    static uint8_t uv[height/2][pitch], locks[bottom-top];
+    static intptr_t colored[bottom-top];
+    detect(1);
+    for (int mode=0;mode<3;++mode) {
+        memset(uv,120,sizeof uv);
+        for (int y=150;y<height/2;++y)
+            for (int x=0;x<width/2;++x)
+                if (mode==2 || (mode==1 && abs(2*x-width/2)<10))
+                    uv[y][2*x]=136;
+        WLScoreSurfaceWithColor(&uv[0][0],pitch,&pixels[0][0],width,width,top,bottom,
+                                14,1,colored,locks);
+        assert(memcmp(locks,eligible,sizeof locks)==0);
+        if (mode<2) assert(memcmp(colored,scores,sizeof scores)==0);
+        else assert(colored[300-top]>scores[300-top] && colored[300-top]<=scores[300-top]+6);
+    }
+}
 int main(void) {
     for(int tilt=-1;tilt<=1;tilt++) {
         memset(pixels,90,sizeof pixels);
@@ -26,6 +44,7 @@ int main(void) {
         }
         assert(abs(detect(1)-300)<6 && abs(detect(.625)-300)<6);
         assert(eligible[300-top]);
+        checkColor();
     }
     for(int y=0;y<height;y++) memset(pixels[y],y>=320 ? 170:90,width);
     assert(abs(detect(1)-320)<=3);

@@ -15,7 +15,42 @@ static int consensus(const int values[7]) {
     return third;
 }
 
-void WLScoreSurface(const uint8_t *pixels, size_t stride, int width, int top,
+// Compare the signed Cb/Cr shift above and below the matched arcs.
+// Each patch averages nine chroma samples. Five columns must agree in direction.
+static int tintBonus(const uint8_t *uv, size_t pitch, int width, int top,
+                     int spacing, const int upper[7], const int lower[7]) {
+    if (!uv) return 0;
+    int change[7][2] = {{0}};
+    for (int i=0; i<7; ++i) {
+        int x=(width/2+(i-3)*spacing)/2;
+        if (x<1 || x+1>=width/2) return 0;
+        for (int k=0; k<2; ++k) {
+            for (int dy=0; dy<3; ++dy) {
+                const uint8_t *above=uv+((top+upper[i]-2)/2-dy)*pitch;
+                const uint8_t *below=uv+((top+lower[i]+2)/2+dy)*pitch;
+                for (int dx=-1; dx<=1; ++dx) {
+                    int index=2*(x+dx)+k;
+                    change[i][k]+=below[index]-above[index];
+                }
+            }
+            change[i][k]/=9;
+        }
+    }
+    // Project onto each observed direction. Opposite tint changes cancel as evidence.
+    int strongest=0;
+    for (int i=0; i<7; ++i) {
+        double magnitude=hypot(change[i][0],change[i][1]);
+        if (magnitude<5) continue;
+        int projected[7];
+        for (int j=0; j<7; ++j)
+            projected[j]=(int)((change[i][0]*change[j][0]+change[i][1]*change[j][1])/magnitude);
+        int support=consensus(projected);
+        if (support>strongest) strongest=support;
+    }
+    return (int)fmin(6,fmax(0,strongest-4));
+}
+
+void WLScoreSurfaceWithColor(const uint8_t *uv, size_t uvStride, const uint8_t *pixels, size_t stride, int width, int top,
                     int bottom, int spacing, double prior, intptr_t *scores,
                     uint8_t *lockEvidence) {
     const int height=bottom-top;
@@ -34,24 +69,31 @@ void WLScoreSurface(const uint8_t *pixels, size_t stride, int width, int top,
     // Projected front and back arcs approach each other toward the sides.
     // Match several apparent depths, including asymmetric perspective.
     for (int y=8; y<height-10; ++y) {
-        int straight[7];
+        int straight[7], bestUpper[7]={0}, bestLower[7]={0};
         for (int i=0;i<7;++i) straight[i]=edge[y][i];
         int single=consensus(straight), pair=0;
         for (int radius=4; radius<=height/24; radius+=2) {
             if (y-radius<3 || y+radius>=height-3) break;
             for (int shape=0;shape<4;++shape) {
-                int both[7];
+                int both[7], upperRows[7], lowerRows[7];
                 for (int i=0;i<7;++i) {
                     int bend=(i-3)*(i-3)*radius/30;
                     int tilt=(shape==2 ? 1 : shape==3 ? -1 : 0)*(i-3)*radius/8;
                     int upper=y-radius+(shape==1 ? bend/2 : bend)+tilt;
                     int lower=y+radius-bend+tilt;
+                    upperRows[i]=upper; lowerRows[i]=lower;
                     if (upper < 3 || lower >= height-3) { both[i]=0; continue; }
                     int a=edge[upper][i], b=edge[lower][i];
                     both[i]=a<b?a:b;
                 }
                 int support=consensus(both);
-                if (support>pair) pair=support;
+                if (support>pair) {
+                    pair=support;
+                    for (int i=0;i<7;++i) {
+                        bestUpper[i]=upperRows[i];
+                        bestLower[i]=lowerRows[i];
+                    }
+                }
             }
         }
         double depth=(double)y/height;
@@ -61,10 +103,22 @@ void WLScoreSurface(const uint8_t *pixels, size_t stride, int width, int top,
         double plausible=1.0-0.86*fmin(1,fmax(0,excess/0.10));
         int paired=pair>=8;
         double evidence=fmax(single,paired ? 2.4*pair+8 : 0);
+        if (paired && uv && uvStride >= (size_t)width && 2.4*pair+8 >= single) {
+            int safe=1;
+            for (int i=0;i<7;++i)
+                if (bestUpper[i]<8 || bestLower[i]>=height-8) safe=0;
+            if (safe) evidence+=tintBonus(uv,uvStride,width,top,spacing,bestUpper,bestLower);
+        }
         scores[y]=(intptr_t)lround(evidence*region*plausible);
         // Permit near-full scans with paired evidence and permit convincing
         // single edges in the body when the two projected arcs overlap.
         lockEvidence[y]=excess<=0.02 && (paired || (single>=16 && depth>0.15 && depth<0.94));
     }
     free(edge);
+}
+
+void WLScoreSurface(const uint8_t *pixels, size_t stride, int width, int top,
+                    int bottom, int spacing, double prior, intptr_t *scores,
+                    uint8_t *lockEvidence) {
+    WLScoreSurfaceWithColor(NULL,0,pixels,stride,width,top,bottom,spacing,prior,scores,lockEvidence);
 }

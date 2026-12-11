@@ -119,7 +119,13 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             }
         }
         var lockEvidence = [UInt8](repeating: 0, count: bottom-top)
-        WLScoreSurface(pixels, stride, Int32(w), Int32(top), Int32(bottom), Int32(step),
+        let hasChroma = CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            && CVPixelBufferGetPlaneCount(buffer) == 2
+            && CVPixelBufferGetWidthOfPlane(buffer, 1) >= w / 2
+            && CVPixelBufferGetHeightOfPlane(buffer, 1) >= (h + 1) / 2
+        let uv = hasChroma ? CVPixelBufferGetBaseAddressOfPlane(buffer, 1)?.assumingMemoryBound(to: UInt8.self) : nil
+        let uvStride = hasChroma ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) : 0
+        WLScoreSurfaceWithColor(uv, uvStride, pixels, stride, Int32(w), Int32(top), Int32(bottom), Int32(step),
                        priorFraction, &profile, &lockEvidence)
         guard let selected = motion.select(scores: profile, sides: sides, time: last) else { return nil }
         return (CGFloat(bottom-top-selected.row)/CGFloat(bottom-top), lockEvidence[selected.row] != 0 ? selected.strength : 0)

@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check waterline hold and release
         run: |
+          clang -O2 -Wall -Werror Waterline/SurfaceProfile.c Tests/SurfaceProfileChecks.c -o "$RUNNER_TEMP/surface"
+          "$RUNNER_TEMP/surface"
           cat Waterline/LevelTracker.swift Tests/LevelTrackerChecks.swift > "$RUNNER_TEMP/hold.swift"
           xcrun swift "$RUNNER_TEMP/hold.swift"
           cat Waterline/SurfaceMotion.swift Tests/SurfaceMotionChecks.swift > "$RUNNER_TEMP/motion.swift"
