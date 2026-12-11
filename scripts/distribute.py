@@ -54,6 +54,7 @@ def deliver(number):
     print("Tester states", [t['attributes'].get('state') for t in testers], flush=True)
     if not testers:
         raise RuntimeError('Internal group has no testers')
+    assignment_checks = 0
     for attempt in range(90):
         if attempt:
             time.sleep(20)
@@ -68,12 +69,13 @@ def deliver(number):
             raise RuntimeError('Build expired or invalid')
         link = path+'/builds?limit=200'
         if not any(g['id'] == build['id'] for g in api(link)):
-            if group['attributes'].get('hasAccessToAllBuilds') and attempt < 2:
+            assignment_checks += 1
+            if group['attributes'].get('hasAccessToAllBuilds') and assignment_checks <= 3:
                 continue
             try:
                 api('builds/'+build['id']+'/relationships/betaGroups', {'data':[{'type':'betaGroups','id':group['id']}]})
             except error.HTTPError as exc:
-                if exc.code not in (404, 409) or attempt >= 5:
+                if exc.code not in (404, 409) or assignment_checks >= 12:
                     raise
             if not any(g['id'] == build['id'] for g in api(link)):
                 continue
