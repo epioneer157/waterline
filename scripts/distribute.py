@@ -67,6 +67,10 @@ def deliver(number):
             continue
         if attrs['processingState'] != 'VALID' or attrs['expired']:
             raise RuntimeError('Build expired or invalid')
+        detail = api('builds/'+build['id']+'/buildBetaDetail')['attributes']['internalBuildState']
+        print('Apple internal state', detail, flush=True)
+        if detail == 'MISSING_EXPORT_COMPLIANCE':
+            raise RuntimeError(detail)
         link = path+'/builds?limit=200'
         if not any(g['id'] == build['id'] for g in api(link)):
             assignment_checks += 1

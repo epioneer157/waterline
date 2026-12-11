@@ -3,6 +3,9 @@ on:
   workflow_run:
     workflows: ["Waterline TestFlight"]
     types: [completed]
+  push:
+    branches: [main]
+    paths: [".github/workflows/distribute.yml"]
   workflow_dispatch:
     inputs:
       build:
@@ -19,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Assign and verify Waterline internal testers
         env:
-          BUILD: ${{ github.event.workflow_run.run_number || inputs.build }}
+          BUILD: ${{ github.event.workflow_run.run_number || inputs.build || '41' }}
           KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ISSUER: ${{ secrets.ASC_ISSUER_ID }}
           KEY_P8: ${{ secrets.ASC_PRIVATE_KEY }}
