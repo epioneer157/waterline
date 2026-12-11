@@ -47,11 +47,11 @@ def deliver(number):
     app, = api('apps', bundleId='com.epioneer.waterline')
     groups = [g for g in api('betaGroups', app=app['id']) if g['attributes']['isInternalGroup']]
     print('Internal groups:', [g['attributes']['name'] for g in groups], flush=True)
-    if groups:
-        groups = [g for g in groups if g['attributes']['name'].lower() == 'waterline internal']
+    groups = [g for g in groups if g['attributes']['name'].lower() == 'waterline internal']
     group, = groups
     path = 'betaGroups/'+group['id']
     testers = api(path+'/betaTesters')
+    print("Tester states", [t['attributes'].get('state') for t in testers], flush=True)
     if not testers:
         raise RuntimeError('Internal group has no testers')
     for attempt in range(90):
@@ -62,19 +62,18 @@ def deliver(number):
             continue
         build, = builds
         attrs = build['attributes']
-        print('Build',attrs['version'],attrs['uploadedDate'],attrs.get('buildAudienceType'),attrs['processingState'], 'auto', group['attributes'].get('hasAccessToAllBuilds'), flush=True)
-        print('State', api('builds/'+build['id']+'/buildBetaDetail')['attributes']['internalBuildState'], flush=True)
         if attrs['processingState'] == 'PROCESSING':
             continue
         if attrs['processingState'] != 'VALID' or attrs['expired']:
             raise RuntimeError('Build expired or invalid')
         link = path+'/builds?limit=200'
-        print('Recent group builds', [b['attributes']['version'] for b in api(link)][:8], flush=True)
         if not any(g['id'] == build['id'] for g in api(link)):
+            if group['attributes'].get('hasAccessToAllBuilds') and attempt < 2:
+                continue
             try:
                 api('builds/'+build['id']+'/relationships/betaGroups', {'data':[{'type':'betaGroups','id':group['id']}]})
             except error.HTTPError as exc:
-                if exc.code != 409:
+                if exc.code not in (404, 409) or attempt >= 5:
                     raise
             if not any(g['id'] == build['id'] for g in api(link)):
                 continue
