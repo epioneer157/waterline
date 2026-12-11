@@ -10,6 +10,10 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Check waterline hold and release
+        run: |
+          cat Waterline/LevelTracker.swift Tests/LevelTrackerChecks.swift > "$RUNNER_TEMP/hold.swift"
+          xcrun swift "$RUNNER_TEMP/hold.swift"
       - name: Check measurement math and compatibility
         run: |
           sed '/^final class BottleAnalyzer/,$d' Waterline/BottleAnalyzer.swift > "$RUNNER_TEMP/check.swift"

@@ -40,6 +40,7 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private let context = CIContext()
     private var guide = Guide(size:.zero)
     private var last = -Double.infinity
+    private var tracker = LevelTracker()
 
     @MainActor func start(_ size: CGSize) async {
         let allowed = await AVCaptureDevice.requestAccess(for:.video)
@@ -65,6 +66,8 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private func fail() { DispatchQueue.main.async { self.error = "Camera unavailable. Try logging manually." } }
     func running(_ live: Bool) {
         queue.async { [self] in
+            tracker = LevelTracker()
+            last = -Double.infinity
             if live { session.startRunning() } else { session.stopRunning() }
         }
     }
@@ -74,12 +77,13 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         last = now
         let ci = CIImage(cvPixelBuffer:buffer)
         guard let image = context.createCGImage(ci,from:ci.extent) else { return }
-        let level = detect(buffer)
+        let sample = detect(buffer)
+        let level = tracker.update(sample?.level, contrast: sample?.contrast ?? 0, at: now)
         DispatchQueue.main.async { self.frame = Frame(image:image,level:level) }
     }
 
     // Score horizontal contrast across independent strips to suppress glare on one side.
-    private func detect(_ buffer: CVPixelBuffer) -> CGFloat? {
+    private func detect(_ buffer: CVPixelBuffer) -> (level: CGFloat, contrast: Int)? {
         guard CVPixelBufferLockBaseAddress(buffer,.readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
         guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer,0) else { return nil }
@@ -105,7 +109,7 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             let score = scores.sorted()[2]
             if score > best { best = score; winner = y }
         }
-        return winner.map { CGFloat(bottom-$0)/CGFloat(bottom-top) }
+        return winner.map { (CGFloat(bottom-$0)/CGFloat(bottom-top), best) }
     }
 }
 
@@ -115,7 +119,6 @@ struct GuidedCamera: View {
     @State private var photo: Frame?
     @State private var adjusted: CGFloat = 0
     @State private var savedOnce = false
-    let saved: (Drink) -> Void
     let close: () -> Void
 
     var body: some View {
@@ -161,7 +164,6 @@ struct GuidedCamera: View {
                             Button("Drank \(drank) oz") {
                                 guard !savedOnce, store.log(remaining) else { return }
                                 savedOnce=true
-                                if let drink = store.data.drinks.last { saved(drink) }
                                 close()
                             }.yellowSave().disabled(drank == 0).opacity(drank == 0 ? 0.65 : 1)
                             .accessibilityHint(photo.level == nil ? "Adjust the line manually" : "Save this drink")

@@ -61,7 +61,6 @@ struct Home: View {
     @EnvironmentObject var store:Store
     @State var panel:Panel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var recentScan: Drink?
     @State private var showCamera=false
     @State private var celebrateAfterCamera=false
     @State private var celebration:Date?
@@ -88,17 +87,6 @@ struct Home: View {
                         Text("≈").font(.system(size:24,weight:.bold)).frame(width:34,height:34).foregroundStyle(.white).background(Color(red:0,green:0.48,blue:0.52),in:RoundedRectangle(cornerRadius:12))
                         Text("Waterline").font(.system(size:23,weight:.bold)).tracking(-1)
                     }
-                    if let drink = recentScan, store.data.drinks.contains(where: { $0.id == drink.id }) {
-                        HStack {
-                            Text("\(drink.ounces) fl oz added").bold()
-                            Spacer()
-                            Button("Undo") { store.delete(drink.id); recentScan = nil }
-                            Button("Edit") { panel = .edit(drink); recentScan = nil }
-                        }.panelCard().task(id: drink.id) {
-                            try? await Task.sleep(for: .seconds(8))
-                            if !Task.isCancelled { recentScan = nil }
-                        }
-                    }
                     switch tab {
                     case 1: calendar
                     case 2: settings
@@ -123,7 +111,7 @@ struct Home: View {
             MembershipOffer(membership:store.membership)
         }
         .fullScreenCover(isPresented:$showCamera,onDismiss:{if celebrateAfterCamera {celebrateAfterCamera=false;celebration=Date()}}) {
-            GuidedCamera(saved: { recentScan = $0 }, close: { showCamera=false }).interactiveDismissDisabled()
+            GuidedCamera(close: { showCamera=false }).interactiveDismissDisabled()
         }
         .overlay {
             if panel != nil || deleting != nil {
@@ -154,7 +142,6 @@ struct Home: View {
             case .refill: QuantityPicker(initial:store.data.capacity, consumed:store.data.consumedThisFill, choices:[8,16,24,32,64], action:{ amount, newFill in
                 if newFill { store.refill(amount) } else { store.correctCapacity(amount) }
                 manual=nil
-                recentScan=nil
             },close:{self.panel=nil})
             case .edit(let d): EditDrink(drink:d,close:{self.panel=nil})
             }
