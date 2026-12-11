@@ -21,6 +21,7 @@ struct Camera: View {
     @State private var generation = 0
     @State private var trials: [Int] = []
     @AppStorage("scanDiagnostics") private var diagnostics = false
+    @State private var enlarged = false
     @State private var frozen: BottleReading?
     @State private var elapsed = 0.0
     @State private var manualHint = false
@@ -34,7 +35,14 @@ struct Camera: View {
         ZStack(alignment: .bottom) {
             LiveBottlePreview(session: capture.session).ignoresSafeArea()
             if automatic && capture.ready && capture.problem == nil {
-                if diagnostics {
+                if diagnostics, let frozen, let still = frozen.still {
+                    Color.black.ignoresSafeArea()
+                    ScanInspection(still: still, reading: frozen, level: store.data.level,
+                                   elapsed: elapsed, history: trialText)
+                        .contentShape(Rectangle())
+                        .onTapGesture { enlarged = true }
+                        .padding(.bottom, 283)
+                } else if diagnostics {
                     Text(diagnosticText + trialText).font(.caption.monospacedDigit()).padding(8)
                         .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
                         .frame(maxHeight: .infinity, alignment: .top).padding(.top, 8).allowsHitTesting(false)
@@ -96,7 +104,7 @@ struct Camera: View {
             if automatic {
                 var ref = try? JSONDecoder().decode(BottleReference.self, from: reference)
                 if calibrating { ref?.halfReading = nil }
-                capture.configure(capacity: store.data.capacity, level: calibrating ? store.data.capacity : store.data.level, reference: calibrating && calibrationKind == "full" ? nil : ref)
+                capture.configure(diagnostics: diagnostics && !calibrating, capacity: store.data.capacity, level: calibrating ? store.data.capacity : store.data.level, reference: calibrating && calibrationKind == "full" ? nil : ref)
             }
             await capture.start()
         }
@@ -108,7 +116,7 @@ struct Camera: View {
 
             guard !finished, !calibrating, capture.ready, candidate == nil, phase == .active,
                   let reading, reading.generation == generation, let current = reading.remaining, current < store.data.level else { return }
-            if autoSave && !paused && reading.strong && current > 0 && store.data.level-current >= 2 {
+            if autoSave && !diagnostics && !paused && reading.strong && current > 0 && store.data.level-current >= 2 {
                 if reading.stable >= 5 && reading.suggestion == current { save(current) }
                 else if Date().timeIntervalSince(began) > 2, let amount = reading.suggestion, amount < store.data.level {
                     showEstimate(amount, reading: reading)
@@ -117,6 +125,14 @@ struct Camera: View {
             } else if let amount = reading.suggestion, amount < store.data.level {
                 showEstimate(amount, reading: reading)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+        .overlay {
+            if enlarged, let frozen, let still = frozen.still {
+                VStack {
+                    ScanInspection(still: still, reading: frozen, level: store.data.level, elapsed: elapsed, history: trialText)
+                    Button("Done") { enlarged = false }.padding()
+                }.foregroundStyle(.white).background(Color.black.ignoresSafeArea())
             }
         }
         .onDisappear { finished = true; capture.stop() }
@@ -184,6 +200,66 @@ struct Camera: View {
     }
 }
 
+private struct ScanInspection: View {
+    let still: ScanStill
+    let reading: BottleReading
+    let level: Int
+    let elapsed: Double
+    let history: String
+
+    private var report: String {
+        let frame = reading.remaining ?? 0
+        let result = reading.suggestion ?? frame
+        let percent = Int((100 * Double(result) / Double(max(1, reading.profile.capacity))).rounded())
+        let check = still.check
+        let score = check.score.map { "\($0)/100" } ?? "—"
+        let state = check.accepted ? "Used" : "Unused"
+        let timing = String(format: "%.2f", elapsed)
+        return "\(reading.mode) • \(timing)s • frame \(frame) oz left\nEstimate \(percent)% full • \(result) left • \(level-result) consumed (oz)\nReference \(state) • \(score) • \(check.reason)" + history
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(report).multilineTextAlignment(.center).lineLimit(6).minimumScaleFactor(0.72)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Text("Outline")
+                Text("Full").foregroundStyle(.green)
+                Text("Water").foregroundStyle(.cyan)
+                Text("Base").foregroundStyle(.red)
+            }.bold()
+            Image(decorative: still.image, scale: 1, orientation: .up)
+                .resizable().scaledToFit()
+                .overlay {
+                    Canvas { context, size in
+                        let points = still.boundary
+                        guard points.count == 200 else { return }
+                        func point(_ i: Int) -> CGPoint {
+                            let p = points[i]
+                            return CGPoint(x: p.x * size.width / reading.size.width,
+                                           y: p.y * size.height / reading.size.height)
+                        }
+                        var outline = Path()
+                        outline.move(to: point(0))
+                        for i in 1..<200 { outline.addLine(to: point(i)) }
+                        outline.closeSubpath()
+                        context.stroke(outline, with: .color(.white), lineWidth: 1.3)
+                        // Volume integrates slices up to, but excluding, row 97.
+                        let marks: [(Int, Color)] = [(reading.profile.full, .green), (still.surface, .cyan), (97, .red)]
+                        for (row, color) in marks where (0..<100).contains(row) {
+                            var line = Path()
+                            line.move(to: point(row))
+                            line.addLine(to: point(199-row))
+                            context.stroke(line, with: .color(.black), lineWidth: 4)
+                            context.stroke(line, with: .color(color), lineWidth: 2.5)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.font(.caption.monospacedDigit()).padding(.horizontal, 6)
+    }
+}
+
 private struct LiveBottlePreview: UIViewRepresentable {
     let session: AVCaptureSession
     func makeUIView(context: Context) -> BottlePreview {
@@ -203,8 +279,8 @@ private final class BottleCapture: NSObject, ObservableObject, AVCapturePhotoCap
     }
     private var clearReading: Task<Void, Never>?
     private var analyzer: BottleAnalyzer?
-    func configure(capacity: Int, level: Int, reference: BottleReference?) {
-        analyzer = BottleAnalyzer(capacity: capacity, level: level, reference: reference) { [weak self] frame in
+    func configure(diagnostics: Bool, capacity: Int, level: Int, reference: BottleReference?) {
+        analyzer = BottleAnalyzer(capacity: capacity, level: level, reference: reference, diagnostics: diagnostics) { [weak self] frame in
             guard let self else { return }
             self.reading = frame
             if frame != nil {
