@@ -1,0 +1,29 @@
+name: Waterline internal distribution
+on:
+  workflow_run:
+    workflows: ["Waterline TestFlight"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      build:
+        required: true
+        type: string
+  push:
+    branches: [main]
+    paths: [".github/workflows/distribute.yml", "scripts/distribute.py"]
+permissions:
+  contents: read
+jobs:
+  distribute:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assign and verify Waterline internal testers
+        env:
+          BUILD: ${{ github.event.workflow_run.run_number || inputs.build || '40' }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: /usr/bin/python3 scripts/distribute.py

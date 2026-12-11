@@ -2,6 +2,7 @@ name: Waterline TestFlight
 on:
   push:
     branches: [main]
+    paths-ignore: [".github/workflows/distribute.yml", ".github/workflows/testflight.yml", "scripts/distribute.py"]
   workflow_dispatch:
 permissions:
   contents: read
