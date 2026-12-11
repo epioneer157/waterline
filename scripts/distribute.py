@@ -47,8 +47,8 @@ def deliver(number):
     app, = api('apps', bundleId='com.epioneer.waterline')
     groups = [g for g in api('betaGroups', app=app['id']) if g['attributes']['isInternalGroup']]
     print('Internal groups:', [g['attributes']['name'] for g in groups], flush=True)
-    if len(groups) != 1:
-        groups = [g for g in groups if g['attributes']['name'].lower() == 'internal']
+    if groups:
+        groups = [g for g in groups if g['attributes']['name'].lower() == 'waterline internal']
     group, = groups
     path = 'betaGroups/'+group['id']
     testers = api(path+'/betaTesters')
@@ -66,14 +66,14 @@ def deliver(number):
             continue
         if attrs['processingState'] != 'VALID' or attrs['expired']:
             raise RuntimeError('Build expired or invalid')
-        link = 'builds/'+build['id']+'/betaGroups'
-        if not any(g['id'] == group['id'] for g in api(link)):
+        link = path+'/builds?limit=200'
+        if not any(g['id'] == build['id'] for g in api(link)):
             try:
                 api(path+'/relationships/builds', {'data':[{'type':'builds','id':build['id']}]})
             except error.HTTPError as exc:
                 if exc.code != 409:
                     raise
-            if not any(g['id'] == group['id'] for g in api(link)):
+            if not any(g['id'] == build['id'] for g in api(link)):
                 continue
         state = api('builds/'+build['id']+'/buildBetaDetail')['attributes']['internalBuildState']
         print('Build', number, 'group', group['attributes']['name'], 'testers', len(testers), 'state', state, flush=True)
