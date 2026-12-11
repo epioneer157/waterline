@@ -232,6 +232,76 @@ enum BottleBoundary {
     }
 }
 
+// A second pass for upright, straight-sided bottles with a distinct dark
+// closure and a visible foot. Coordinates are top-down, 512 rows high.
+enum RimDetector {
+    struct Fit {
+        let top: Int
+        let floor: Int
+        let surface: Int?
+        let score: Double
+    }
+    static func find(_ light: [UInt8], w: Int, x: Int, diameter d: Int) -> Fit? {
+        guard w > 0, light.count == w*512, d >= 48, d <= 210,
+              x-d/2 >= 0, x+d/2 < w else { return nil }
+        let columns = (-9...9).map { x + $0*d/24 }
+        var prefix = [0]
+        for row in 0..<512 {
+            let values = columns.map { light[row*w+$0] }.sorted()
+            prefix.append(prefix[row]+Int(values[9]))
+        }
+        func mean(_ start: Int, _ end: Int) -> Double {
+            Double(prefix[end]-prefix[start])/Double(end-start)
+        }
+        var top = 0, foot = 0
+        var topScore = 28.0, footScore = 23.0
+        for i in 45...210 {
+            let change = mean(i,i+10)-mean(i-10,i)
+            if change > topScore { top = i; topScore = change }
+        }
+        guard top > 0 else { return nil }
+        for i in max(275,top+145)...484 {
+            let change = mean(i+5,i+20)-mean(i-12,i)
+            if change > footScore { foot = i; footScore = change }
+        }
+        // Approximate the recessed bottom above the table contact shadow.
+        let floor = foot-d/4
+        guard floor-top >= 140, floor-top > d*3/2, floor-top < 5*d else { return nil }
+        var peaks = [(Int, Double)]()
+        let radii = stride(from: 2, through: min(17,d/7), by: 2)
+        let arcs = radii.map { radius in
+            (-9...9).map { j -> Int in
+                let t = Double(j)/12
+                return Int((sqrt(1-t*t)*Double(radius)).rounded())
+            }
+        }
+        for y in (top+d*32/100)..<(floor-d*30/100) {
+            // A reflection usually returns to its initial brightness.
+            guard mean(y-18,y-10)-mean(y+8,y+16) >= 5 else { continue }
+            var best = 0.0
+            for arc in arcs {
+                var front = [Int](), rear = [Int](), step = [Int]()
+                for j in columns.indices {
+                    let near = (y+arc[j])*w+columns[j]
+                    let far = (y-arc[j])*w+columns[j]
+                    front.append(Int(light[near-2*w])-Int(light[near+2*w]))
+                    rear.append(abs(Int(light[far-2*w])-Int(light[far+2*w])))
+                    step.append(Int(light[far-4*w])-Int(light[near+4*w]))
+                }
+                let edge = front.sorted()[6], drop = step.sorted()[7]
+                guard edge >= 9, drop >= 6, rear.sorted()[7] >= 4 else { continue }
+                let value = Double(edge)+0.60*Double(rear.sorted()[7])+0.45*Double(drop)
+                best = max(best, value)
+            }
+            if best > 0 { peaks.append((y,best)) }
+        }
+        let strongest = peaks.max { $0.1 < $1.1 } ?? (0,0.0)
+        let other = peaks.filter { abs($0.0-strongest.0) > max(10,d/7) }.map { $0.1 }.max() ?? 0
+        let clear = strongest.1 >= 23 && strongest.1 > other*1.22
+        return Fit(top: top, floor: floor, surface: clear ? strongest.0 : nil, score: strongest.1)
+    }
+}
+
 final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let video = AVCaptureVideoDataOutput()
     private let diagnosticMode: Bool
@@ -324,10 +394,15 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             return shapes.max { $0.score < $1.score }
         }
         let walls = BottleBoundary.walls(light, w: w, h: h)
+        let wallFit = walls.flatMap { body -> RimDetector.Fit? in
+            let row = (body.top+body.bottom)/2
+            let x = (body.left[row]+body.right[row])/2
+            return RimDetector.find(light, w: w, x: x, diameter: body.right[row]-body.left[row])
+        }
         // Validate motion against freshly measured walls. Only a fresh
         // segmentation can establish or renew a tracking session.
         var followed = false
-        if let tracker, let walls, last-refreshed < 0.60, !missed,
+        if wallFit == nil, let tracker, let walls, last-refreshed < 0.60, !missed,
            let prior = previous, prior.tracked >= 2, !prior.strong,
            let old = tracker.inputObservation as? VNDetectedObjectObservation {
             try? sequence.perform([tracker], on: image)
@@ -348,7 +423,7 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 }
             }
         }
-        var shape = followed ? nil : (try? locate(image))
+        var shape = (followed || wallFit != nil) ? nil : (try? locate(image))
         if shape == nil && walls == nil {
             let enhanced = image.applyingFilter("CIColorControls", parameters: ["inputContrast": 1.55])
             shape = try? locate(enhanced)
@@ -370,8 +445,12 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             return y >= mask.top && y <= mask.bottom &&
                 abs(mask.left[y]-shape.left[y])+abs(mask.right[y]-shape.right[y]) < w/12
         } ?? false
-        let top = shape.top, bottom = shape.bottom
+        let rim = bodyOnly ? wallFit : nil
+        let top = rim?.top ?? shape.top
+        let bottom = rim.map { top + (($0.floor-top)*100+48)/97 } ?? shape.bottom
         let left = shape.left, right = shape.right
+        guard top >= 4, bottom < h-3, top < bottom,
+              [top,bottom].allSatisfy({ left[$0] >= 0 && right[$0] < w && right[$0]-left[$0] > 20 }) else { return nil }
         let height = bottom-top, mid = (top+bottom)/2
         let diameter = right[mid]-left[mid]
         guard diameter > 0, height > 0 else { return nil }
@@ -413,7 +492,7 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let shoulder = bodyOnly ? 0 : ((5...35).first { i in
             widths[i..<(i+7)].allSatisfy { $0 > 0.94 }
         } ?? 12)
-        let full = ref?.full ?? shoulder
+        let full = rim == nil ? (ref?.full ?? shoulder) : 0
         let profile = BottleReference(capacity: capacity, aspect: aspect, widths: widths, edges: edges, full: full)
         var originalScores = edges
         var scores = edges
@@ -429,7 +508,13 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
         }
         func estimate(_ index: Int) -> Int {
-            let raw = BottleMath.ounces(ref?.widths ?? widths, full: full, surface: index, capacity: capacity)
+            let raw: Int
+            if let rim, let surface = rim.surface {
+                let fraction = Double(rim.floor-surface)/Double(rim.floor-rim.top)
+                raw = Int((fraction*Double(capacity)).rounded())
+            } else {
+                raw = BottleMath.ounces(ref?.widths ?? widths, full: full, surface: index, capacity: capacity)
+            }
             guard let half = ref?.halfReading, half > 0, half < capacity else { return raw }
             let ratio = raw <= half ? Double(raw)/Double(half) : 1 + Double(raw-half)/Double(capacity-half)
             return Int((Double(capacity)*ratio/2).rounded())
@@ -454,6 +539,11 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                abs(second-first) <= 16, scores[second] > scores[first]*0.88 {
                 peak = ((first+second)/2, false)
             }
+        }
+        if let rim {
+            // Use the actual neck and floor for straight bottles. A weak or
+            // competing pair of arcs must not fall through to a table edge.
+            peak = rim.surface.map { (min(96,max(1,(($0-top)*100+height/2)/height)), false) }
         }
         let remaining = peak.map { estimate($0.0) }
         let baseline = BottleMath.peak(originalScores)
@@ -487,14 +577,20 @@ final class BottleAnalyzer: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 }
             } else { samples.removeAll() }
         }
+        if let previous, (previous.mode == "Rim") != (rim != nil) { samples.removeAll() }
         samples.removeAll { last-$0.time > 1.8 }
         if let remaining { samples.append((last, remaining)) }
         let suggestion = remaining == nil ? nil : BottleMath.suggestion(samples.map { $0.amount }, capacity: capacity)
+        let measurementMode = rim != nil ? "Rim" : (followed ? "Tracking" : (backedByMask ? "Vision" : "Walls"))
+        let strength = Int(rim?.score ?? scores.max() ?? 0)
         var result = BottleReading(outline: outline, size: CGSize(width: w, height: h),
-                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable, mode: followed ? "Tracking" : (backedByMask ? "Vision" : "Walls"), contrast: Int(scores.max() ?? 0))
+                             profile: profile, remaining: remaining, strong: strong, matches: matches, tracked: tracked, suggestion: suggestion, stable: stable, mode: measurementMode, contrast: strength)
         if diagnosticMode, let suggestion, suggestion < level, let peak,
            let still = context.createCGImage(image, from: CGRect(x: 0, y: 0, width: w, height: h)) {
-            result.still = ScanStill(image: still, boundary: a + Array(b.reversed()), surface: peak.0, check: check)
+            let report = rim != nil && matches && ref?.halfReading == nil
+                ? ReferenceCheck(accepted: false, score: check.score, reason: "Matched • rim geometry")
+                : check
+            result.still = ScanStill(image: still, boundary: a + Array(b.reversed()), surface: peak.0, check: report)
         }
         return result
     }
