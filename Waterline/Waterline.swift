@@ -61,18 +61,11 @@ struct Home: View {
     @EnvironmentObject var store:Store
     @State var panel:Panel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("automaticDetection") private var automatic = true
-    @AppStorage("automaticSave") private var autoSave = false
-    @AppStorage("bottleReference") private var reference = Data()
-    @State private var calibrating = false
-    @State private var calibrationKind = "full"
-    @AppStorage("scanDiagnostics") private var diagnostics = false
     @State private var recentScan: Drink?
     @State private var showCamera=false
     @State private var celebrateAfterCamera=false
     @State private var celebration:Date?
     @State private var reminderTask:Task<Void,Never>?
-    @State var captured:UIImage?
     @State var manual:Int?
     @State var deleting:Drink?
     @State private var tooltipDay:Date?
@@ -126,30 +119,11 @@ struct Home: View {
                 }
             }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,5).background(card).overlay(alignment:.top){Divider()}
         }.font(.system(size:16)).background(page).foregroundStyle(ink).tint(teal)
-         .sheet(isPresented:Binding(get:{store.offerRequested && captured == nil && !showCamera},set:{if !$0 {store.offerRequested=false}})){
+         .sheet(isPresented:Binding(get:{store.offerRequested && !showCamera},set:{if !$0 {store.offerRequested=false}})){
             MembershipOffer(membership:store.membership)
         }
-        .fullScreenCover(isPresented:$showCamera,onDismiss:{captured=nil;if celebrateAfterCamera {celebrateAfterCamera=false;celebration=Date()}}) {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let image=captured {
-                    ScrollView {
-                        PhotoReview(image:image){showCamera=false}
-                            .frame(maxWidth:540).frame(maxWidth:.infinity)
-                    }
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius:24,topTrailingRadius:24))
-                    .background { UnevenRoundedRectangle(topLeadingRadius:24,topTrailingRadius:24).fill(card).ignoresSafeArea(edges:.bottom) }
-                    .padding(.top,10)
-                    .foregroundStyle(ink).tint(teal)
-                    .transition(.move(edge:.bottom)).zIndex(1)
-                } else {
-                    Camera(calibrating: calibrating, calibrationKind: calibrationKind, saved: { recentScan = $0 }) { image in
-                        guard let image else {showCamera=false;return}
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.35)){captured=image}
-                    }.transition(.identity)
-                }
-            }.interactiveDismissDisabled()
+        .fullScreenCover(isPresented:$showCamera,onDismiss:{if celebrateAfterCamera {celebrateAfterCamera=false;celebration=Date()}}) {
+            GuidedCamera(saved: { recentScan = $0 }, close: { showCamera=false }).interactiveDismissDisabled()
         }
         .overlay {
             if panel != nil || deleting != nil {
@@ -163,7 +137,7 @@ struct Home: View {
         .overlay { if let celebration, !reduceMotion { GoalFireworks(start:celebration).allowsHitTesting(false).accessibilityHidden(true) } }
         .onChange(of:total(.now)){previous,current in
             if previous < store.data.goal && current >= store.data.goal && !reduceMotion {
-                if captured != nil {celebrateAfterCamera=true} else {celebration=Date()}
+                if showCamera {celebrateAfterCamera=true} else {celebration=Date()}
             }
         }
         .task(id:celebration){guard celebration != nil else{return};try? await Task.sleep(for:.seconds(1.6));if !Task.isCancelled {celebration=nil}}
@@ -233,7 +207,7 @@ struct Home: View {
                     Button("Cancel"){manual=nil}.buttonStyle(ActionStyle())
                 }.panelCard()
             } else {
-                Button(automatic ? "Scan bottle" : "Take a bottle photo"){calibrating=false;guard store.beginDrink() else{return};if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
+                Button("Take a bottle photo"){guard store.beginDrink() else{return};if UIImagePickerController.isSourceTypeAvailable(.camera){showCamera=true}else{store.message="Tap the bottle to log manually when the camera is unavailable."}}.yellowSave().panelCard()
             }
             VStack(alignment:.leading,spacing:12){
                 Text("Today’s drinks").panelTitle()
@@ -253,32 +227,6 @@ struct Home: View {
     func clock(_ d:Drink)->some View {HStack(spacing:4){Image("wl-clock").resizable().scaledToFit().frame(width:20,height:20).foregroundStyle(teal);Text(d.date.formatted(date:.omitted,time:.shortened))}}
     var settings:some View {VStack(alignment:.leading,spacing:16){
         VStack(alignment:.leading,spacing:12){Text("Settings").panelTitle()
-            Toggle("Automatic bottle detection", isOn: $automatic)
-            if automatic {
-                Text("Experimental. Use a clear, upright bottle with a visible water surface. Estimates assume a round bottle filled to the shoulder.").foregroundStyle(muted)
-                Button(reference.isEmpty ? "Scan full bottle" : "Replace bottle reference") {
-                    calibrationKind = "full"
-                    calibrating = true
-                    showCamera = true
-                }.yellowSave().disabled(!store.data.setup || store.data.level != store.data.capacity)
-                Text("Set your capacity and refill before scanning a full bottle. Only measurements are stored on this iPhone.").font(.footnote).foregroundStyle(muted)
-                Toggle("Scan diagnostics", isOn: $diagnostics)
-                if !reference.isEmpty {
-                    if let ref = try? JSONDecoder().decode(BottleReference.self, from: reference), ref.capacity == store.data.capacity {
-                        Button(ref.emptyEdges == nil ? "Scan empty bottle" : "Replace empty scan") {
-                            calibrationKind = "empty"; calibrating = true; showCamera = true
-                        }
-                        Button(ref.halfReading == nil ? "Scan half-full bottle" : "Replace half-full scan") {
-                            calibrationKind = "half"; calibrating = true; showCamera = true
-                        }
-                        Text("Optional. Scan the same empty bottle, then fill it with exactly half its capacity by volume. These scans won’t log a drink.").font(.footnote).foregroundStyle(muted)
-                    }
-                    Toggle("Automatically save strong matches", isOn: $autoSave)
-                    Text("May log incorrect amounts, including to Apple Health when sync is on. Leave off to review each estimate.").font(.footnote).foregroundStyle(muted)
-                    Button("Forget bottle") { reference = Data(); autoSave = false }
-                }
-            }
-            Divider()
             Toggle("Sync to Apple Health",isOn:Binding(get:{store.data.sync},set:{on in Task{await store.enable(on)}}))
             Text(store.healthStatus ?? "Save confirmed drinks to Apple Health on this iPhone.").foregroundStyle(muted).lineSpacing(3).padding(.bottom,12)
         }.toggleStyle(PrototypeCheckbox()).panelCard()

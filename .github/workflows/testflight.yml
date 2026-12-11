@@ -1,7 +1,7 @@
 name: Waterline TestFlight
 on:
   push:
-    branches: [automatic-scanning]
+    branches: [silhouette-camera]
   workflow_dispatch:
 permissions:
   contents: read
