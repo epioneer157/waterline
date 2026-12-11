@@ -38,16 +38,18 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label:"waterline.guide")
     private let context = CIContext()
+    private var priorFraction = 1.0
     private var guide = Guide(size:.zero)
     private var last = -Double.infinity
     private var tracker = LevelTracker()
     private var motion = SurfaceMotion()
 
-    @MainActor func start(_ size: CGSize) async {
+    @MainActor func start(_ size: CGSize, prior: Double) async {
         let allowed = await AVCaptureDevice.requestAccess(for:.video)
         guard !Task.isCancelled else { return }
         guard allowed else { error = "Allow camera access in iPhone Settings."; return }
         queue.async { [self] in
+            priorFraction = prior
             guide = Guide(size:size)
             session.sessionPreset = .hd1280x720
             let video = AVCaptureVideoDataOutput()
@@ -116,20 +118,11 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
                 sides.append(side)
             }
         }
-        for y in (top+8)..<(bottom-10) {
-            var scores = [Int]()
-            for i in -3...3 {
-                let index = y*stride+w/2+i*step
-                var contrast = 0
-                for dx in -2...2 {
-                    contrast += Int(pixels[index+dx+3*stride]) - Int(pixels[index+dx-3*stride])
-                }
-                scores.append(abs(contrast)/5)
-            }
-            profile[y-top] = scores.sorted()[2]
-        }
+        var lockEvidence = [UInt8](repeating: 0, count: bottom-top)
+        WLScoreSurface(pixels, stride, Int32(w), Int32(top), Int32(bottom), Int32(step),
+                       priorFraction, &profile, &lockEvidence)
         guard let selected = motion.select(scores: profile, sides: sides, time: last) else { return nil }
-        return (CGFloat(bottom-top-selected.row)/CGFloat(bottom-top), selected.strength)
+        return (CGFloat(bottom-top-selected.row)/CGFloat(bottom-top), lockEvidence[selected.row] != 0 ? selected.strength : 0)
     }
 }
 
@@ -200,7 +193,7 @@ struct GuidedCamera: View {
                     }.frame(height:76).padding(.horizontal,24).padding(.bottom,8)
                 }
             }.foregroundStyle(.white).tint(.white)
-            .task { await feed.start(proxy.size) }
+            .task { await feed.start(proxy.size, prior: Double(store.data.level)/Double(max(1, store.data.capacity))) }
             .onDisappear { feed.running(false) }
         }.background(Color.black.ignoresSafeArea())
     }

@@ -1,0 +1,24 @@
+name: Verify paired water surface on simulator
+on:
+  push:
+    branches: [paired-surface]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check still and moving surfaces
+        run: |
+          clang -O2 -Wall -Werror Waterline/SurfaceProfile.c Tests/SurfaceProfileChecks.c -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+          cat Waterline/SurfaceMotion.swift Tests/SurfaceMotionChecks.swift > "$RUNNER_TEMP/motion.swift"
+          xcrun swift "$RUNNER_TEMP/motion.swift"
+          cat Waterline/LevelTracker.swift Tests/LevelTrackerChecks.swift > "$RUNNER_TEMP/hold.swift"
+          xcrun swift "$RUNNER_TEMP/hold.swift"
+      - name: Compile iOS simulator app
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Waterline.xcodeproj -scheme Waterline -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

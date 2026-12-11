@@ -12,6 +12,7 @@ targets:
         MARKETING_VERSION: 1.1.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: 5.0
+        SWIFT_OBJC_BRIDGING_HEADER: Waterline/SurfaceProfile.h
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         GENERATE_INFOPLIST_FILE: YES
