@@ -62,11 +62,14 @@ def deliver(number):
             continue
         build, = builds
         attrs = build['attributes']
+        print('Build',attrs['version'],attrs['uploadedDate'],attrs.get('buildAudienceType'),attrs['processingState'], 'auto', group['attributes'].get('hasAccessToAllBuilds'), flush=True)
+        print('State', api('builds/'+build['id']+'/buildBetaDetail')['attributes']['internalBuildState'], flush=True)
         if attrs['processingState'] == 'PROCESSING':
             continue
         if attrs['processingState'] != 'VALID' or attrs['expired']:
             raise RuntimeError('Build expired or invalid')
         link = path+'/builds?limit=200'
+        print('Recent group builds', [b['attributes']['version'] for b in api(link)][:8], flush=True)
         if not any(g['id'] == build['id'] for g in api(link)):
             try:
                 api('builds/'+build['id']+'/relationships/betaGroups', {'data':[{'type':'betaGroups','id':group['id']}]})
