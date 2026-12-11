@@ -35,7 +35,7 @@ def api(path, body=None, **filters):
             return json.loads(response.read() or b'{"data":[]}')['data']
     except error.HTTPError as exc:
         print('Apple API', path, exc.code, flush=True)
-        if exc.code in (400,403,409):
+        if exc.code in (400,403,404,409):
             for item in json.loads(exc.read()).get('errors', []):
                 print(item.get('code'), item.get('detail'))
         raise
@@ -69,7 +69,7 @@ def deliver(number):
         link = path+'/builds?limit=200'
         if not any(g['id'] == build['id'] for g in api(link)):
             try:
-                api(path+'/relationships/builds', {'data':[{'type':'builds','id':build['id']}]})
+                api('builds/'+build['id']+'/relationships/betaGroups', {'data':[{'type':'betaGroups','id':group['id']}]})
             except error.HTTPError as exc:
                 if exc.code != 409:
                     raise
