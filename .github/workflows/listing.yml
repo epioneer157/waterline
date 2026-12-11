@@ -1,0 +1,17 @@
+name: Waterline App Store listing
+on:
+  push:
+    branches: [release-listing-1.1]
+permissions:
+  contents: read
+jobs:
+  listing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update version listing
+        env:
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: /usr/bin/python3 release/listing.py
