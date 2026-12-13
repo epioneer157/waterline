@@ -31,12 +31,18 @@ private struct Frame {
     let signature: [Int]
     let image: CGImage
     let level: CGFloat?
+    let depthAssisted: Bool
 }
 
-private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDataOutputSynchronizerDelegate {
     @Published var frame: Frame?
     @Published var error: String?
+    @Published private(set) var hasLiDAR = false
     private let session = AVCaptureSession()
+    private var synchronizer: AVCaptureDataOutputSynchronizer?
+    private var videoOutput: AVCaptureVideoDataOutput?
+    private var depthOutput: AVCaptureDepthDataOutput?
+    private var useLiDAR = true
     private let queue = DispatchQueue(label:"waterline.guide")
     private let context = CIContext()
     private var priorFraction = 1.0
@@ -69,21 +75,97 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
                let saved = try? JSONDecoder().decode(RidgeHistory.self, from: data) { history = saved }
             priorFraction = prior
             guide = Guide(size:size)
-            session.sessionPreset = .hd1280x720
-            let video = AVCaptureVideoDataOutput()
-            video.alwaysDiscardsLateVideoFrames = true
-            video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
-            guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back),
-                  let input = try? AVCaptureDeviceInput(device:camera),
-                  session.canAddInput(input), session.canAddOutput(video) else { fail(); return }
-            session.addInput(input)
-            session.addOutput(video)
-            guard let connection = video.connection(with:.video), connection.isVideoRotationAngleSupported(90) else { fail(); return }
-            connection.videoRotationAngle = 90
-            video.setSampleBufferDelegate(self,queue:queue)
+            if let camera = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
+               configure(camera, withDepth: true) {
+                DispatchQueue.main.async { self.hasLiDAR = true }
+            } else {
+                guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                      configure(camera, withDepth: false) else { fail(); return }
+            }
             session.startRunning()
         }
     }
+
+    private func configure(_ camera: AVCaptureDevice, withDepth: Bool) -> Bool {
+        session.beginConfiguration()
+        var configured = false
+        defer {
+            if !configured {
+                for output in session.outputs { session.removeOutput(output) }
+                for input in session.inputs { session.removeInput(input) }
+            }
+            session.commitConfiguration()
+        }
+
+        guard let input = try? AVCaptureDeviceInput(device: camera),
+              session.canAddInput(input) else { return false }
+        session.addInput(input)
+
+        if withDepth {
+            let formats = camera.formats.filter {
+                let width = $0.formatDescription.dimensions.width
+                return width >= 640
+                    && $0.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                    && !$0.supportedDepthDataFormats.isEmpty
+            }
+            let format = formats.min {
+                abs($0.formatDescription.dimensions.width - 1280) < abs($1.formatDescription.dimensions.width - 1280)
+            }
+            guard let format, let depthFormat = format.supportedDepthDataFormats.first(where: {
+                let type = $0.formatDescription.mediaSubType.rawValue
+                return type == kCVPixelFormatType_DepthFloat16 || type == kCVPixelFormatType_DepthFloat32
+            }), session.canSetSessionPreset(.inputPriority) else { return false }
+            do {
+                try camera.lockForConfiguration()
+            } catch {
+                return false
+            }
+            session.sessionPreset = .inputPriority
+            camera.activeFormat = format
+            camera.activeDepthDataFormat = depthFormat
+            camera.unlockForConfiguration()
+        } else {
+            guard session.canSetSessionPreset(.hd1280x720) else { return false }
+            session.sessionPreset = .hd1280x720
+        }
+
+        let video = AVCaptureVideoDataOutput()
+        video.alwaysDiscardsLateVideoFrames = true
+        video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        guard session.canAddOutput(video) else { return false }
+        session.addOutput(video)
+        guard let videoConnection = video.connection(with: .video),
+              videoConnection.isVideoRotationAngleSupported(90) else { return false }
+        videoConnection.videoRotationAngle = 90
+
+        if withDepth {
+            let depth = AVCaptureDepthDataOutput()
+            depth.isFilteringEnabled = false
+            guard session.canAddOutput(depth) else { return false }
+            session.addOutput(depth)
+            guard let depthConnection = depth.connection(with: .depthData),
+                  depthConnection.isVideoRotationAngleSupported(90) else { return false }
+            depthConnection.videoRotationAngle = 90
+            let synchronizer = AVCaptureDataOutputSynchronizer(dataOutputs: [video, depth])
+            synchronizer.setDelegate(self, queue: queue)
+            self.synchronizer = synchronizer
+            videoOutput = video
+            depthOutput = depth
+        } else {
+            video.setSampleBufferDelegate(self, queue: queue)
+        }
+        configured = true
+        return true
+    }
+
+    func setLiDAR(_ enabled: Bool) {
+        queue.async { [self] in
+            useLiDAR = enabled
+            tracker = LevelTracker()
+            motion = SurfaceMotion()
+        }
+    }
+
     private func fail() { DispatchQueue.main.async { self.error = "Camera unavailable. Try logging manually." } }
     func running(_ live: Bool) {
         queue.async { [self] in
@@ -94,20 +176,33 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         }
     }
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        process(sampleBuffer, depth: nil)
+    }
+
+    func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer, didOutput collection: AVCaptureSynchronizedDataCollection) {
+        guard let videoOutput, let depthOutput,
+              let video = collection.synchronizedData(for: videoOutput) as? AVCaptureSynchronizedSampleBufferData,
+              !video.sampleBufferWasDropped else { return }
+        let depth = collection.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData
+        process(video.sampleBuffer, depth: useLiDAR && depth?.depthDataWasDropped == false ? depth?.depthData : nil)
+    }
+
+    private func process(_ sampleBuffer: CMSampleBuffer, depth: AVDepthData?) {
         let now = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         guard now-last >= 0.049, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         last = now
         let ci = CIImage(cvPixelBuffer:buffer)
         guard let image = context.createCGImage(ci,from:ci.extent) else { return }
         signature = []
-        let sample = detect(buffer)
+        var depthAssisted = false
+        let sample = detect(buffer, depth: depth, depthAssisted: &depthAssisted)
         let level = tracker.update(sample?.level, contrast: sample?.contrast ?? 0, at: now)
-        let frame = Frame(signature: signature, image: image, level: level)
+        let frame = Frame(signature: signature, image: image, level: level, depthAssisted: depthAssisted)
         DispatchQueue.main.async { self.frame = frame }
     }
 
     // Score horizontal contrast across independent strips to suppress glare on one side.
-    private func detect(_ buffer: CVPixelBuffer) -> (level: CGFloat, contrast: Int)? {
+    private func detect(_ buffer: CVPixelBuffer, depth: AVDepthData?, depthAssisted: inout Bool) -> (level: CGFloat, contrast: Int)? {
         guard CVPixelBufferLockBaseAddress(buffer,.readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
         guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer,0) else { return nil }
@@ -147,6 +242,11 @@ private final class Feed: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let uvStride = hasChroma ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) : 0
         WLScoreSurfaceWithColor(uv, uvStride, pixels, stride, Int32(w), Int32(top), Int32(bottom), Int32(step),
                        priorFraction, &profile, &lockEvidence)
+        if let depth {
+            depthAssisted = BottleDepth.downweightBackground(
+                depth, imageWidth: w, imageHeight: h, top: top, spacing: step, scores: &profile
+            )
+        }
         // Identify a similarly aligned cap by its normalized brightness pattern.
         // Flat caps provide too little information for reliable identification.
         let span = bottom-top
@@ -186,6 +286,7 @@ struct GuidedCamera: View {
     @State private var photo: Frame?
     @State private var adjusted: CGFloat = 0
     @State private var savedOnce = false
+    @State private var lidarEnabled = true
     let close: () -> Void
 
     var body: some View {
@@ -219,11 +320,22 @@ struct GuidedCamera: View {
                     HStack {
                         Button("Cancel",action:close)
                         Spacer()
+                        if photo == nil && feed.hasLiDAR {
+                            Button(lidarEnabled ? "LiDAR On" : "LiDAR Off") {
+                                lidarEnabled.toggle()
+                                feed.setLiDAR(lidarEnabled)
+                            }
+                            .accessibilityHint("Switch between depth-assisted and camera-only detection")
+                        }
                         if photo != nil {
                             Button("Retake") { feed.frame=nil; photo=nil; feed.running(true) }
                         }
                     }.padding().background(.black.opacity(0.55))
                     Spacer()
+                    if let frame = photo ?? feed.frame, feed.hasLiDAR {
+                        Text(frame.depthAssisted ? "Depth used" : "Camera only")
+                            .font(.caption).padding(5).background(.black.opacity(0.65), in: Capsule())
+                    }
                     Text(feed.error ?? (photo == nil ? "Align the base and neck with the outline" : "Drag the yellow line to the water surface"))
                         .font(.subheadline).multilineTextAlignment(.center).padding(8).background(.black.opacity(0.65),in:Capsule())
                     ZStack {
