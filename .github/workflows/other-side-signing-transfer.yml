@@ -1,0 +1,56 @@
+name: One-time Other Side signing transfer
+on:
+  push:
+    branches: [codex/other-side-signing-transfer]
+    paths: ['.github/workflows/other-side-signing-transfer.yml']
+permissions:
+  contents: read
+jobs:
+  seal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Encrypt for the one-time recipient
+        env:
+          CERTIFICATE: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${CERTIFICATE:?Missing Apple distribution certificate}"
+          : "${PASSWORD:?Missing Apple distribution certificate password}"
+          cat > "$RUNNER_TEMP/recipient.pem" <<'PUBLIC_CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIENzCCAp+gAwIBAgIUBGQWi4kKXCD9C80eODfByN8WvfUwDQYJKoZIhvcNAQEL
+          BQAwKzEpMCcGA1UEAwwgVGhlIE90aGVyIFNpZGUgT25lLVRpbWUgVHJhbnNmZXIw
+          HhcNMjYxMjE3MjExOTEzWhcNMjYxMjE4MjExOTEzWjArMSkwJwYDVQQDDCBUaGUg
+          T3RoZXIgU2lkZSBPbmUtVGltZSBUcmFuc2ZlcjCCAaIwDQYJKoZIhvcNAQEBBQAD
+          ggGPADCCAYoCggGBAMvplSmG9kZ01ULVPLN87BZ+/DjJ1MWS9bueG6obTFF1bumD
+          duHVOWBlUeM/ygFKiExmaucUuJr4ek4p7OI4hINeS1on7JA8QvNoxKyB7Ra8jYsK
+          SVz1YQq5tEdHkTNFuKoTqY2CnF5KbcmocqOHcHrwuKC4gQg/Qpz6g7E0u8rCiReK
+          5zbzu+gw3PeuR6mTkVd7TIe5/Bwb/tLXR+O+xp2D9+pzP449m65NZMkq+1fqJik2
+          pz5Hm0O0+FGHRKTNU9GstVpSyz2NrbeDv3OQuC9K1Bvz3iIH4vNISLjjpNWu+ZaL
+          0twHFjvQe/mU0TJBTbA4xXufFTx0mefVZ1ByBOSOOeB0f2GnCx2q+kk2c7Wrswb3
+          6QkwUXb4+g/CXikNYBgYKqmKacmm/jseb5ZdzParKiQzw6vHsNBNMAOfCvva+P3N
+          EAtz44NfPRfE5pMZOubS0IYmJ9gwfyyOdfaGYHR+y17eRjL8xcFQV0sHIz+tWyim
+          yIFafbmDOgtTP1DRKQIDAQABo1MwUTAdBgNVHQ4EFgQUEaGcT6BGbyYL/ZGr54hC
+          w96uab4wHwYDVR0jBBgwFoAUEaGcT6BGbyYL/ZGr54hCw96uab4wDwYDVR0TAQH/
+          BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAUoPkZV6cZdA7RKUuGid7eLnSLvkt
+          GCSx2ihqhxh1ljZqRwMPrwRjwMDWwVRWC/DUCshlrjutvGABeeHz1LR2YALVyKPM
+          NQuHWI2jHPmo95uQWf2PxBaXWxuwB1pCzNIBKRj5ZTfz5OFKfmnI9zDqrN1Kta3h
+          aVajdVM9XU+fKdzUEFxWK1uzbCm/4VGpc+LutYHiz3by50wdUF/C0agevEuIqcd+
+          TKEjMllRKJIcTmkpjq1bfFjVXp1qPC5KJUEnsB3D1Br7kN/ZlGBmKC5W589wp7SD
+          xe3vghfetZ61bPyEZ+NtFMLfAEnS31D9kXv+S5sCnsNbnpKCBLOoes7oxw81zPmI
+          vCmjtrrjGq43dBls4rkQ6Etgi59Yky5nAohX3UUr359UpNykrf5FdT45IY6hLCL6
+          LxQhp5ZRwWwZLNPFJwvU8Gv6F6eWJ1fnMGvFaJ0DOuuXEpPEnNTM8InI3GEnLWZm
+          iGYRy0t2ceiHLpYViONxUMg6oUEwyOpt8O5I
+          -----END CERTIFICATE-----
+          PUBLIC_CERT
+          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CERTIFICATE", "PASSWORD")}))' | openssl cms -encrypt -binary -aes-256-gcm -outform DER -out "$RUNNER_TEMP/sealed.cms" -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: other-side-signing-encrypted
+          path: ${{ runner.temp }}/sealed.cms
+          retention-days: 1
+          if-no-files-found: error
