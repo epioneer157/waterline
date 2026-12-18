@@ -1,0 +1,32 @@
+name: One-time Bocce Bay signing setup
+on:
+  push:
+    branches: [bocce-signing-transfer-once]
+    paths: ['.github/workflows/bocce-signing-transfer-once.yml']
+permissions: {}
+jobs:
+  configure:
+    if: github.repository == 'epioneer157/waterline' && github.ref == 'refs/heads/bocce-signing-transfer-once'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set authorized destination repository signing secrets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.BOCCE_TRANSFER_TOKEN_TEMP }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          keys=(IOS_DISTRIBUTION_P12_BASE64 IOS_DISTRIBUTION_P12_PASSWORD ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY)
+          for key in GH_TOKEN "${keys[@]}"; do
+            test -n "${!key}" || { echo "Missing required input: $key"; exit 1; }
+          done
+          for key in "${keys[@]}"; do
+            printf '%s' "${!key}" | gh secret set "$key" --repo epioneer157/boccebay
+            echo "Configured $key"
+          done
+          gh secret list --repo epioneer157/boccebay
